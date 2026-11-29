@@ -166,7 +166,7 @@ async def test_mitra_admin_cannot_list_units(client: AsyncClient, seeded, db) ->
     admin_tokens = await relogin(client, email)
     resp = await client.get('/api/v1/mitra/units', headers=bearer(admin_tokens))
     assert resp.status_code == 403
-    assert resp.json()['error']['code'] == 'permission_required'
+    assert resp.json()['error']['code'] == 'mitra_owner_only'
 
 
 async def test_mitra_farm_types_forbidden_without_read(client: AsyncClient, seeded, db) -> None:
@@ -185,7 +185,7 @@ async def test_mitra_farm_types_forbidden_without_read(client: AsyncClient, seed
     staff_tokens = await relogin(client, email)
     resp = await client.get('/api/v1/mitra/farm-types', headers=bearer(staff_tokens))
     assert resp.status_code == 403
-    assert resp.json()['error']['code'] == 'permission_required'
+    assert resp.json()['error']['code'] == 'mitra_owner_only'
 
 
 async def test_mitra_soft_delete_and_restore(client: AsyncClient, seeded) -> None:
