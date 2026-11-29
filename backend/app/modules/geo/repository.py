@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from sqlalchemy import func, or_, select, union
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -58,6 +60,34 @@ class GeoRepository:
     async def list_states(self) -> list[str]:
         stmt = select(GeoPincode.state).distinct().order_by(GeoPincode.state)
         return [row[0] for row in (await self._db.execute(stmt)).all()]
+
+    async def list_district_catalog(
+        self,
+        *,
+        q: str | None = None,
+        state: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[tuple[str, str]], int]:
+        """Distinct (state, district) pairs for admin pickers — no pincode rows."""
+        distinct = select(GeoPincode.state, GeoPincode.district).distinct()
+        if state and state.strip():
+            distinct = distinct.where(GeoPincode.state == state.strip())
+        if q and q.strip():
+            needle = re.sub(r'[%_\\]', '', q.strip())
+            if needle:
+                pattern = f'%{needle}%'
+                distinct = distinct.where(
+                    or_(
+                        GeoPincode.state.ilike(pattern),
+                        GeoPincode.district.ilike(pattern),
+                    )
+                )
+        ordered = distinct.order_by(GeoPincode.state, GeoPincode.district)
+        total_stmt = select(func.count()).select_from(ordered.subquery())
+        total = int((await self._db.execute(total_stmt)).scalar_one())
+        rows = (await self._db.execute(ordered.limit(limit).offset(offset))).all()
+        return [(row.state, row.district) for row in rows], total
 
     async def list_districts(self, state: str) -> list[str]:
         stmt = (

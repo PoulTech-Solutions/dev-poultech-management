@@ -153,12 +153,28 @@ class MarketRepository:
         rows = (await self.db.execute(stmt)).all()
         return {row.rate_date.day: row.price for row in rows}
 
-    async def price_on_date(self, zone_id: uuid.UUID, rate_date: date) -> Decimal | None:
-        stmt = select(MarketEggDaily.price).where(
+    async def prices_on_dates(
+        self, zone_id: uuid.UUID, dates: list[date]
+    ) -> dict[date, Decimal]:
+        if not dates:
+            return {}
+        stmt = select(MarketEggDaily.rate_date, MarketEggDaily.price).where(
             MarketEggDaily.zone_id == zone_id,
-            MarketEggDaily.rate_date == rate_date,
+            MarketEggDaily.rate_date.in_(dates),
         )
-        return (await self.db.execute(stmt)).scalar_one_or_none()
+        rows = (await self.db.execute(stmt)).all()
+        return {row.rate_date: row.price for row in rows}
+
+    async def price_on_date(self, zone_id: uuid.UUID, rate_date: date) -> Decimal | None:
+        found = await self.prices_on_dates(zone_id, [rate_date])
+        return found.get(rate_date)
+
+    async def lock_necc_sheet_sync(self, year: int, month: int) -> None:
+        """One NECC import per (year, month) at a time — avoids overlapping upserts."""
+        await self.db.execute(
+            text('SELECT pg_advisory_xact_lock(hashtext(:ns), hashtext(:period))'),
+            {'ns': 'necc_sheet', 'period': f'{year}-{month:02d}'},
+        )
 
     async def monthly_averages(
         self, zone_id: uuid.UUID, *, months: int = 12
@@ -296,6 +312,30 @@ class MarketRepository:
             MarketPoultryDaily.rate_date == rate_date,
         )
         return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def poultry_has_any(self, zone_id: uuid.UUID, product: str) -> bool:
+        stmt = (
+            select(MarketPoultryDaily.id)
+            .where(
+                MarketPoultryDaily.zone_id == zone_id,
+                MarketPoultryDaily.product == product,
+            )
+            .limit(1)
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none() is not None
+
+    async def poultry_prices_on_dates(
+        self, zone_id: uuid.UUID, product: str, dates: list[date]
+    ) -> dict[date, Decimal]:
+        if not dates:
+            return {}
+        stmt = select(MarketPoultryDaily.rate_date, MarketPoultryDaily.price).where(
+            MarketPoultryDaily.zone_id == zone_id,
+            MarketPoultryDaily.product == product,
+            MarketPoultryDaily.rate_date.in_(dates),
+        )
+        rows = (await self.db.execute(stmt)).all()
+        return {row.rate_date: row.price for row in rows}
 
     async def latest_poultry_on_or_before(
         self, zone_id: uuid.UUID, product: str, rate_date: date

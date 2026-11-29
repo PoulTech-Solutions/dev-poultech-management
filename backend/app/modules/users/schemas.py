@@ -51,6 +51,8 @@ class ProfileResponse(BaseModel):
     must_verify_email: bool
     created_at: str
     last_login_at: str | None
+    permissions: list[str] = Field(default_factory=list)
+    mitra_purchased: bool = True
 
 
 class ProfileUpdateRequest(_StrictModel):

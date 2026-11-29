@@ -38,6 +38,14 @@ _ZONE_ALIASES: dict[str, str] = {
     'allahabad': 'Allahabad (CC)',
     'prayagraj': 'Allahabad (CC)',
     'bhopal': 'Bhopal',
+    'indore': 'Indore (CC)',
+    'kanpur': 'Kanpur (CC)',
+    'lucknow': 'Luknow (CC)',
+    'luknow': 'Luknow (CC)',
+    'patna': 'Patna',
+    'ranchi': 'Ranchi (CC)',
+    'varanasi': 'Varanasi (CC)',
+    'muzaffarpur': 'Muzaffurpur (CC)',
     'nagpur': 'Nagpur',
 }
 

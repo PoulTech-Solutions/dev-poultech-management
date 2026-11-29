@@ -59,7 +59,9 @@ If `/market/*` is missing, the API container is still on an older build — rebu
 ## Sync (scheduler — no NECC webhook)
 
 NECC does not expose push notifications. **Celery Beat** (timezone **Asia/Kolkata**) runs
-`app.tasks.market.sync_necc_egg_rates` once per day — default **02:00 IST**
+`app.tasks.market.sync_necc_egg_rates` — daily full **`market_sync_months_back`** at **02:00 IST** (default), plus **hourly** current-month pull when `MARKET_SYNC_HOURLY=true` (default). Each sync parses **every NECC city** on the sheet into `market_egg_zones` / `market_egg_daily`.
+
+Dashboard eggs **yesterday / today / tomorrow** use **IST calendar** dates only (`price_on_date`); missing NECC cells → empty API strings (UI **N/A**), never carried from an older sheet column.
 (`MARKET_SYNC_CRON_HOUR=2`, `MARKET_SYNC_CRON_MINUTE=0`).
 
 Each run **upserts** the last `MARKET_SYNC_MONTHS_BACK` month sheets (default 12). Older daily prices already
@@ -122,5 +124,17 @@ That resolves to one row in **`market_egg_zones`** (internal **market hub** / ci
 - Stored in `market_poultry_daily` with `product` `culls` | `broilers`, calendar `rate_date`, and `source` `manual` (future API sync uses `api`).
 - **`PUT /api/v1/market/admin/poultry-rates`** — requires JWT permission **`market:rates:manage`** (roles: `staff`, `admin`, `super_admin` only). Farmers stay read-only via dashboard.
 - Body: `product`, `zone` (hub name — same list as `GET /market/zones`), `today`, optional `yesterday` / `tomorrow` prices.
-- **`GET /api/v1/market/dashboard`** appends live `culls` and `broilers` rate cards + ticker rows when data exists for the user’s resolved hub.
+- **`GET /api/v1/market/dashboard`** appends `culls` and `broilers` cards when the hub has any manual rows. Farmer **yesterday / today / tomorrow** use IST calendar only (`poultry_price_on_date`); missing days → empty strings (UI **N/A**), never carried. Admin `GET /market/admin/poultry-rates` may still show carry flags for ops.
+- **`GET /api/v1/market/poultry/sheet`** sets `yesterday` / `today` / `tomorrow` from the same IST calendar triplet (not day-of-month keys only).
 - After migrate, run `python scripts/seed_identity.py` inside the API container if `market:rates:manage` is missing on staff/admin roles.
+
+## Performance & infra (market)
+
+| Concern | Choice |
+|--------|--------|
+| SQL injection | SQLAlchemy bound parameters only; zone names validated against `market_egg_zones` |
+| Indexes | `uq_market_poultry_daily` (zone, product, date); `ix_market_egg_daily_zone_sheet_period` for month sheet reads |
+| Redis | Dashboard JSON cache (`market:dash:*`); `market:egg:epoch` / `market:poultry:epoch` bust cache after sync or manual poultry upsert |
+| Celery | NECC egg sync only — poultry is manual DB writes, no background job |
+| Pagination | Not used — bounded city list + calendar windows; compare capped by `MARKET_COMPARE_MAX_ZONES` |
+| Errors | Zone → **404** `market_zone_not_found`; missing sync/data → **503** `market_data_unavailable`; staff lock → **403** `rate_locked`; conflicts → **409** |

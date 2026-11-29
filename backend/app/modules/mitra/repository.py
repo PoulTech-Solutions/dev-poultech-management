@@ -66,6 +66,34 @@ class MitraRepository:
 
         unit.deleted_at = datetime.now(UTC)
 
+    async def list_trashed_units(
+        self, owner_user_id: uuid.UUID, *, not_older_than
+    ) -> list[MitraFarmUnit]:
+        stmt = (
+            select(MitraFarmUnit)
+            .where(
+                MitraFarmUnit.owner_user_id == owner_user_id,
+                MitraFarmUnit.deleted_at.is_not(None),
+                MitraFarmUnit.deleted_at >= not_older_than,
+            )
+            .order_by(MitraFarmUnit.deleted_at.desc())
+        )
+        return list((await self.db.execute(stmt)).scalars().all())
+
+    async def get_trashed_unit(self, owner_user_id: uuid.UUID, unit_id: uuid.UUID) -> MitraFarmUnit | None:
+        stmt = select(MitraFarmUnit).where(
+            MitraFarmUnit.id == unit_id,
+            MitraFarmUnit.owner_user_id == owner_user_id,
+            MitraFarmUnit.deleted_at.is_not(None),
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def restore_unit_row(self, unit: MitraFarmUnit) -> None:
+        unit.deleted_at = None
+
+    async def hard_delete_unit(self, unit: MitraFarmUnit) -> None:
+        await self.db.delete(unit)
+
     async def list_daily_records(
         self,
         unit_id: uuid.UUID,

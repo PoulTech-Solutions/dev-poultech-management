@@ -7,9 +7,9 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import CurrentUser, require_permissions
 from app.core.rate_limit import limit
 from app.db.session import get_db
+from app.modules.mitra.access import MitraDeleter, MitraReader, MitraWriter
 from app.modules.mitra.billing_schemas import (
     BillingSaleCreateRequest,
     BillingSaleListResponse,
@@ -22,6 +22,7 @@ from app.modules.mitra.billing_schemas import (
     MitraDashboardResponse,
     ProfitSummaryResponse,
 )
+from app.modules.mitra.constants import MAX_FARM_UNITS_PER_OWNER, FarmUnitType, farm_type_catalog
 from app.modules.mitra.gst_schemas import (
     GstRateSlabCreate,
     GstRateSlabListResponse,
@@ -34,9 +35,12 @@ from app.modules.mitra.schemas import (
     DailyRecordListResponse,
     DailyRecordResponse,
     DailyRecordUpsertRequest,
+    FarmTypeListResponse,
+    FarmTypeOption,
     FarmUnitCreateRequest,
     FarmUnitListResponse,
     FarmUnitResponse,
+    FarmUnitTrashListResponse,
     FarmUnitUpdateRequest,
     HatcheryBatchListResponse,
     HatcheryBatchResponse,
@@ -47,8 +51,6 @@ from app.modules.mitra.service import MitraService
 router = APIRouter(prefix='/mitra', tags=['mitra'])
 
 DbDep = Annotated[AsyncSession, Depends(get_db)]
-MitraReader = Annotated[CurrentUser, Depends(require_permissions('mitra:read'))]
-MitraWriter = Annotated[CurrentUser, Depends(require_permissions('mitra:write'))]
 
 
 async def get_mitra_service(db: DbDep) -> MitraService:
@@ -58,7 +60,22 @@ async def get_mitra_service(db: DbDep) -> MitraService:
 MitraS = Annotated[MitraService, Depends(get_mitra_service)]
 MitraReadLimit = [Depends(limit('mitra:read'))]
 MitraWriteLimit = [Depends(limit('mitra:write'))]
+MitraDeleteLimit = [Depends(limit('mitra:delete'))]
 MitraExportLimit = [Depends(limit('mitra:export'))]
+
+
+@router.get('/farm-types', dependencies=MitraReadLimit)
+async def list_farm_types(_user: MitraReader) -> FarmTypeListResponse:
+    """All farm / shed types for registration UI (static catalog, no DB)."""
+    rows = farm_type_catalog()
+    items = [
+        FarmTypeOption(
+            value=FarmUnitType(row['value']),
+            supports_daily_records=bool(row['supports_daily_records']),
+        )
+        for row in rows
+    ]
+    return FarmTypeListResponse(items=items, max_units_per_owner=MAX_FARM_UNITS_PER_OWNER)
 
 
 @router.get('/dashboard', dependencies=MitraReadLimit)
@@ -80,6 +97,12 @@ async def list_farm_units(user: MitraReader, mitra: MitraS) -> FarmUnitListRespo
     return await mitra.list_units(user.user_id)
 
 
+@router.get('/units/trash', dependencies=MitraReadLimit)
+async def list_trashed_farm_units(user: MitraReader, mitra: MitraS) -> FarmUnitTrashListResponse:
+    """Soft-deleted units still within the owner restore window."""
+    return await mitra.list_trashed_units(user.user_id)
+
+
 @router.post('/units', status_code=201, dependencies=MitraWriteLimit)
 async def create_farm_unit(
     payload: FarmUnitCreateRequest, user: MitraWriter, mitra: MitraS
@@ -99,9 +122,21 @@ async def update_farm_unit(
     return await mitra.update_unit(user.user_id, unit_id, payload)
 
 
-@router.delete('/units/{unit_id}', status_code=204, dependencies=MitraWriteLimit)
-async def delete_farm_unit(unit_id: uuid.UUID, user: MitraWriter, mitra: MitraS) -> Response:
+@router.delete('/units/{unit_id}', status_code=204, dependencies=MitraDeleteLimit)
+async def delete_farm_unit(unit_id: uuid.UUID, user: MitraDeleter, mitra: MitraS) -> Response:
     await mitra.delete_unit(user.user_id, unit_id)
+    return Response(status_code=204)
+
+
+@router.post('/units/{unit_id}/restore', dependencies=MitraWriteLimit)
+async def restore_farm_unit(unit_id: uuid.UUID, user: MitraWriter, mitra: MitraS) -> FarmUnitResponse:
+    return await mitra.restore_unit(user.user_id, unit_id)
+
+
+@router.delete('/units/{unit_id}/purge', status_code=204, dependencies=MitraDeleteLimit)
+async def purge_farm_unit(unit_id: uuid.UUID, user: MitraDeleter, mitra: MitraS) -> Response:
+    """Hard-delete a soft-removed unit and all related records (owner, irreversible)."""
+    await mitra.purge_unit(user.user_id, unit_id)
     return Response(status_code=204)
 
 
@@ -141,10 +176,10 @@ async def update_daily_record(
 @router.delete(
     '/units/{unit_id}/daily-records/{record_id}',
     status_code=204,
-    dependencies=MitraWriteLimit,
+    dependencies=MitraDeleteLimit,
 )
 async def delete_daily_record(
-    unit_id: uuid.UUID, record_id: uuid.UUID, user: MitraWriter, mitra: MitraS
+    unit_id: uuid.UUID, record_id: uuid.UUID, user: MitraDeleter, mitra: MitraS
 ) -> Response:
     await mitra.delete_daily_record(user.user_id, unit_id, record_id)
     return Response(status_code=204)
@@ -186,10 +221,10 @@ async def update_hatchery_batch(
 @router.delete(
     '/units/{unit_id}/hatchery-batches/{batch_id}',
     status_code=204,
-    dependencies=MitraWriteLimit,
+    dependencies=MitraDeleteLimit,
 )
 async def delete_hatchery_batch(
-    unit_id: uuid.UUID, batch_id: uuid.UUID, user: MitraWriter, mitra: MitraS
+    unit_id: uuid.UUID, batch_id: uuid.UUID, user: MitraDeleter, mitra: MitraS
 ) -> Response:
     await mitra.delete_hatchery_batch(user.user_id, unit_id, batch_id)
     return Response(status_code=204)
@@ -242,9 +277,9 @@ async def update_gst_rate_slab(
     return await mitra.update_gst_slab(user.user_id, slab_id, payload)
 
 
-@router.delete('/gst-rate-slabs/{slab_id}', status_code=204, dependencies=MitraWriteLimit)
+@router.delete('/gst-rate-slabs/{slab_id}', status_code=204, dependencies=MitraDeleteLimit)
 async def delete_gst_rate_slab(
-    slab_id: uuid.UUID, user: MitraWriter, mitra: MitraS
+    slab_id: uuid.UUID, user: MitraDeleter, mitra: MitraS
 ) -> Response:
     await mitra.delete_gst_slab(user.user_id, slab_id)
     return Response(status_code=204)
@@ -283,9 +318,9 @@ async def update_billing(
     return await mitra.update_billing_sale(user.user_id, unit_id, sale_id, payload)
 
 
-@router.delete('/units/{unit_id}/billing/{sale_id}', status_code=204, dependencies=MitraWriteLimit)
+@router.delete('/units/{unit_id}/billing/{sale_id}', status_code=204, dependencies=MitraDeleteLimit)
 async def delete_billing(
-    unit_id: uuid.UUID, sale_id: uuid.UUID, user: MitraWriter, mitra: MitraS
+    unit_id: uuid.UUID, sale_id: uuid.UUID, user: MitraDeleter, mitra: MitraS
 ) -> Response:
     await mitra.delete_billing_sale(user.user_id, unit_id, sale_id)
     return Response(status_code=204)
@@ -324,9 +359,9 @@ async def update_expense(
     return await mitra.update_expense(user.user_id, unit_id, expense_id, payload)
 
 
-@router.delete('/units/{unit_id}/expenses/{expense_id}', status_code=204, dependencies=MitraWriteLimit)
+@router.delete('/units/{unit_id}/expenses/{expense_id}', status_code=204, dependencies=MitraDeleteLimit)
 async def delete_expense(
-    unit_id: uuid.UUID, expense_id: uuid.UUID, user: MitraWriter, mitra: MitraS
+    unit_id: uuid.UUID, expense_id: uuid.UUID, user: MitraDeleter, mitra: MitraS
 ) -> Response:
     await mitra.delete_expense(user.user_id, unit_id, expense_id)
     return Response(status_code=204)

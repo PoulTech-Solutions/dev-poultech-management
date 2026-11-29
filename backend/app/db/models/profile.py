@@ -46,6 +46,10 @@ class UserProfile(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     is_profile_complete: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text('false'), nullable=False
     )
+    # Phase 1: default true (open Mitra). Flip default to false when payment gates land.
+    mitra_purchased: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text('true'), nullable=False
+    )
 
     @property
     def has_required_fields(self) -> bool:

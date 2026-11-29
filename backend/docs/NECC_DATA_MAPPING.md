@@ -2,6 +2,15 @@
 
 ## What NECC provides ([e2necc.com/home/eggprice](https://www.e2necc.com/home/eggprice))
 
+Each month sheet has **two** tables with the same day columns:
+
+1. **NECC SUGGESTED EGG PRICES** — primary hubs (Ahmedabad, Pune, …).
+2. **Prevailing Prices** — additional hubs (Allahabad (CC), Bhopal, Indore (CC), Kanpur (CC), Luknow (CC), …).
+
+`parse_necc_all_egg_prices` ingests **both**; duplicate names prefer **Suggested** over Prevailing.
+
+## What NECC provides (detail)
+
 | NECC UI | Data |
 |--------|------|
 | Month + Year dropdown | One **HTML table per calendar month** (POST `ddlMonth`, `ddlYear`) |

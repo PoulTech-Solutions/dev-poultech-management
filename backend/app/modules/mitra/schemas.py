@@ -8,7 +8,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.modules.auth.schemas import normalise_indian_mobile
-from app.modules.mitra.constants import FarmUnitType
+from app.modules.mitra.constants import MAX_FARM_UNITS_PER_OWNER, FarmUnitType
 
 _PINCODE_RE = re.compile(r'^[1-9][0-9]{5}$')
 
@@ -103,6 +103,26 @@ class FarmUnitListResponse(BaseModel):
     items: list[FarmUnitResponse]
     total: int
     max_units: int
+
+
+class FarmUnitTrashItem(FarmUnitResponse):
+    deleted_at: datetime
+    restore_until: datetime
+
+
+class FarmUnitTrashListResponse(BaseModel):
+    items: list[FarmUnitTrashItem]
+    restore_days: int
+
+
+class FarmTypeOption(BaseModel):
+    value: FarmUnitType
+    supports_daily_records: bool
+
+
+class FarmTypeListResponse(BaseModel):
+    items: list[FarmTypeOption]
+    max_units_per_owner: int = MAX_FARM_UNITS_PER_OWNER
 
 
 class DailyRecordUpsertRequest(_Strict):

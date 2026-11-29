@@ -113,6 +113,114 @@ async def test_mitra_requires_auth(client: AsyncClient, seeded) -> None:
     assert resp.status_code == 401
 
 
+async def test_me_lists_mitra_permissions_for_farmer(client: AsyncClient, seeded) -> None:
+    tokens = await _login(client)
+    me = await client.get('/api/v1/me', headers=bearer(tokens))
+    assert me.status_code == 200, me.text
+    perms = me.json().get('permissions') or []
+    assert 'mitra:read' in perms
+    assert 'mitra:write' in perms
+    assert 'mitra:delete' in perms
+    assert me.json().get('mitra_purchased') is True
+
+
+async def test_mitra_farm_types_catalog(client: AsyncClient, seeded) -> None:
+    tokens = await _login(client)
+    resp = await client.get('/api/v1/mitra/farm-types', headers=bearer(tokens))
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body['max_units_per_owner'] == MAX_FARM_UNITS_PER_OWNER
+    values = {row['value'] for row in body['items']}
+    assert values == {
+        'layer',
+        'broiler',
+        'pullet',
+        'breeder',
+        'hatchery',
+        'kadaknath',
+        'duck_layer',
+        'duck_meat',
+        'quail',
+        'turkey',
+        'desi',
+    }
+    hatchery = next(row for row in body['items'] if row['value'] == 'hatchery')
+    assert hatchery['supports_daily_records'] is False
+    layer = next(row for row in body['items'] if row['value'] == 'layer')
+    assert layer['supports_daily_records'] is True
+
+
+async def test_mitra_admin_cannot_list_units(client: AsyncClient, seeded, db) -> None:
+    from sqlalchemy import select
+
+    from app.db.models.roles import Role
+    from app.db.models.users import User
+    from app.tests.conftest import register_and_verify, relogin, tokens_email
+
+    await register_and_verify(client)
+    email = tokens_email(client)
+    role = (await db.execute(select(Role).where(Role.name == 'admin'))).scalar_one()
+    user = (await db.execute(select(User).where(User.email == email))).scalar_one()
+    user.role_id = role.id
+    await db.commit()
+    admin_tokens = await relogin(client, email)
+    resp = await client.get('/api/v1/mitra/units', headers=bearer(admin_tokens))
+    assert resp.status_code == 403
+    assert resp.json()['error']['code'] == 'permission_required'
+
+
+async def test_mitra_farm_types_forbidden_without_read(client: AsyncClient, seeded, db) -> None:
+    from sqlalchemy import select
+
+    from app.db.models.roles import Role
+    from app.db.models.users import User
+    from app.tests.conftest import register_and_verify, relogin, tokens_email
+
+    await register_and_verify(client)
+    email = tokens_email(client)
+    role = (await db.execute(select(Role).where(Role.name == 'staff'))).scalar_one()
+    user = (await db.execute(select(User).where(User.email == email))).scalar_one()
+    user.role_id = role.id
+    await db.commit()
+    staff_tokens = await relogin(client, email)
+    resp = await client.get('/api/v1/mitra/farm-types', headers=bearer(staff_tokens))
+    assert resp.status_code == 403
+    assert resp.json()['error']['code'] == 'permission_required'
+
+
+async def test_mitra_soft_delete_and_restore(client: AsyncClient, seeded) -> None:
+    tokens = await _login(client)
+    create = await client.post('/api/v1/mitra/units', headers=bearer(tokens), json=_UNIT)
+    unit_id = create.json()['id']
+    deleted = await client.delete(f'/api/v1/mitra/units/{unit_id}', headers=bearer(tokens))
+    assert deleted.status_code == 204
+    listed = await client.get('/api/v1/mitra/units', headers=bearer(tokens))
+    assert listed.json()['total'] == 0
+    trash = await client.get('/api/v1/mitra/units/trash', headers=bearer(tokens))
+    assert trash.status_code == 200
+    assert len(trash.json()['items']) == 1
+    assert trash.json()['restore_days'] == 30
+    restored = await client.post(f'/api/v1/mitra/units/{unit_id}/restore', headers=bearer(tokens))
+    assert restored.status_code == 200, restored.text
+    assert restored.json()['id'] == unit_id
+    listed2 = await client.get('/api/v1/mitra/units', headers=bearer(tokens))
+    assert listed2.json()['total'] == 1
+    ghost = await client.get(f'/api/v1/mitra/units/{unit_id}', headers=bearer(tokens))
+    assert ghost.status_code == 200
+
+
+async def test_mitra_soft_delete_and_purge(client: AsyncClient, seeded) -> None:
+    tokens = await _login(client)
+    create = await client.post('/api/v1/mitra/units', headers=bearer(tokens), json=_UNIT)
+    unit_id = create.json()['id']
+    assert (await client.delete(f'/api/v1/mitra/units/{unit_id}', headers=bearer(tokens))).status_code == 204
+    purged = await client.delete(f'/api/v1/mitra/units/{unit_id}/purge', headers=bearer(tokens))
+    assert purged.status_code == 204, purged.text
+    trash = await client.get('/api/v1/mitra/units/trash', headers=bearer(tokens))
+    assert trash.json()['items'] == []
+    assert (await client.get(f'/api/v1/mitra/units/{unit_id}', headers=bearer(tokens))).status_code == 404
+
+
 async def test_mitra_invalid_daily_payload(client: AsyncClient, seeded) -> None:
     tokens = await _login(client)
     unit = await client.post('/api/v1/mitra/units', headers=bearer(tokens), json=_UNIT)

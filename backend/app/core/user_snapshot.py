@@ -31,10 +31,12 @@ def profile_snapshot(user: User) -> dict[str, Any]:
         'region': profile.region if profile else None,
         'market_preferred_zone': profile.market_preferred_zone if profile else None,
         'is_profile_complete': bool(profile and profile.has_required_fields),
+        'mitra_purchased': bool(profile.mitra_purchased) if profile else False,
         'is_email_verified': user.is_email_verified,
         'must_verify_email': not user.is_email_verified,
         'created_at': user.created_at.isoformat(),
         'last_login_at': user.last_login_at.isoformat() if user.last_login_at else None,
+        'permissions': list(permission_codes(user)),
     }
 
 

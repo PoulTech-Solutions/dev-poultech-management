@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import structlog
 from pydantic import ValidationError
@@ -13,6 +13,7 @@ from app.modules.mitra.billing_service import MitraBillingMixin
 from app.modules.mitra.constants import (
     DAILY_RECORD_TYPES,
     MAX_FARM_UNITS_PER_OWNER,
+    MITRA_UNIT_RESTORE_DAYS,
     FarmUnitType,
 )
 from app.modules.mitra.export_cache import drop_export_cache
@@ -26,6 +27,8 @@ from app.modules.mitra.schemas import (
     FarmUnitCreateRequest,
     FarmUnitListResponse,
     FarmUnitResponse,
+    FarmUnitTrashItem,
+    FarmUnitTrashListResponse,
     FarmUnitUpdateRequest,
     HatcheryBatchListResponse,
     HatcheryBatchResponse,
@@ -111,7 +114,64 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
         unit = await self._require_unit(owner_user_id, unit_id)
         await self._repo.soft_delete_unit(unit)
         await self._db.commit()
+        await drop_export_cache(owner_user_id, unit.id)
         log.info('mitra_unit_deleted', user_id=str(owner_user_id), unit_id=str(unit_id))
+
+    async def list_trashed_units(self, owner_user_id: uuid.UUID) -> FarmUnitTrashListResponse:
+        cutoff = datetime.now(UTC) - timedelta(days=MITRA_UNIT_RESTORE_DAYS)
+        rows = await self._repo.list_trashed_units(owner_user_id, not_older_than=cutoff)
+        items: list[FarmUnitTrashItem] = []
+        for unit in rows:
+            deleted = unit.deleted_at
+            assert deleted is not None
+            if deleted.tzinfo is None:
+                deleted = deleted.replace(tzinfo=UTC)
+            restore_until = deleted + timedelta(days=MITRA_UNIT_RESTORE_DAYS)
+            base = FarmUnitResponse.model_validate(unit)
+            items.append(
+                FarmUnitTrashItem(
+                    **base.model_dump(),
+                    deleted_at=deleted,
+                    restore_until=restore_until,
+                )
+            )
+        return FarmUnitTrashListResponse(items=items, restore_days=MITRA_UNIT_RESTORE_DAYS)
+
+    async def restore_unit(self, owner_user_id: uuid.UUID, unit_id: uuid.UUID) -> FarmUnitResponse:
+        unit = await self._repo.get_trashed_unit(owner_user_id, unit_id)
+        if unit is None:
+            raise NotFoundError('Farm or shed not found', code='mitra_unit_not_found')
+        deleted = unit.deleted_at
+        assert deleted is not None
+        if deleted.tzinfo is None:
+            deleted = deleted.replace(tzinfo=UTC)
+        restore_until = deleted + timedelta(days=MITRA_UNIT_RESTORE_DAYS)
+        if datetime.now(UTC) > restore_until:
+            raise ConflictError(
+                f'Restore window ended ({MITRA_UNIT_RESTORE_DAYS} days after removal)',
+                code='mitra_restore_expired',
+            )
+        await self._repo.lock_owner_unit_cap(owner_user_id)
+        count = await self._repo.count_active_units(owner_user_id)
+        if count >= MAX_FARM_UNITS_PER_OWNER:
+            raise ConflictError(
+                f'You can register at most {MAX_FARM_UNITS_PER_OWNER} farms or sheds',
+                code='mitra_unit_cap',
+            )
+        await self._repo.restore_unit_row(unit)
+        await self._db.commit()
+        await self._db.refresh(unit)
+        log.info('mitra_unit_restored', user_id=str(owner_user_id), unit_id=str(unit_id))
+        return FarmUnitResponse.model_validate(unit)
+
+    async def purge_unit(self, owner_user_id: uuid.UUID, unit_id: uuid.UUID) -> None:
+        unit = await self._repo.get_trashed_unit(owner_user_id, unit_id)
+        if unit is None:
+            raise NotFoundError('Farm or shed not found', code='mitra_unit_not_found')
+        await drop_export_cache(owner_user_id, unit.id)
+        await self._repo.hard_delete_unit(unit)
+        await self._db.commit()
+        log.info('mitra_unit_purged', user_id=str(owner_user_id), unit_id=str(unit_id))
 
     async def list_daily_records(
         self,

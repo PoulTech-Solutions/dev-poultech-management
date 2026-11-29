@@ -10,6 +10,7 @@ from app.core.deps import CurrentUser, require_permissions
 from app.core.rate_limit import limit
 from app.db.session import get_db
 from app.modules.market.schemas import (
+    AdminDistrictHubListResponse,
     ManualPoultryRateReadResponse,
     ManualPoultryRateUpsertRequest,
     ManualPoultryRateUpsertResponse,
@@ -155,6 +156,24 @@ async def poultry_sheet(
 
 
 @router.get(
+    '/admin/district-hubs',
+    dependencies=[Depends(limit('market:admin'))],
+    response_model=AdminDistrictHubListResponse,
+)
+async def list_admin_district_hubs(
+    user: RatesManager,
+    market: MarketS,
+    q: str | None = Query(default=None, max_length=80),
+    state: str | None = Query(default=None, max_length=100),
+    hub: str | None = Query(default=None, max_length=120),
+    limit: int = Query(default=50, ge=1, le=50),
+    offset: int = Query(default=0, ge=0),
+) -> AdminDistrictHubListResponse:
+    """Paginated district + state list for staff; each row maps to one NECC hub for rate upsert."""
+    return await market.list_admin_district_hubs(q=q, state=state, hub=hub, limit=limit, offset=offset)
+
+
+@router.get(
     '/admin/poultry-rates',
     dependencies=[Depends(limit('market:admin'))],
     response_model=ManualPoultryRateReadResponse,
@@ -165,7 +184,7 @@ async def read_poultry_rates(
     product: str = Query(..., pattern='^(culls|broilers)$'),
     zone: str = Query(..., max_length=120),
 ) -> ManualPoultryRateReadResponse:
-    """Calendar rates for one hub. Missing days carry the last published value (not a second row)."""
+    """Staff hub calendar (carry for gaps). Farmers use dashboard/sheet — strict IST."""
     return await market.read_manual_poultry_rates(
         product=product, zone_name=zone, actor_role=user.role
     )

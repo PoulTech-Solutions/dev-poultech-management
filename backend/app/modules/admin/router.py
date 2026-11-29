@@ -46,7 +46,7 @@ AdminDashS = Annotated[AdminDashboardService, Depends(get_admin_dashboard_servic
 
 @router.get('/dashboard', dependencies=[Depends(limit('admin:read'))])
 async def admin_mitra_dashboard(
-    user: AdminMitraReader,
+    _user: AdminMitraReader,
     dash: AdminDashS,
     from_date: date | None = Query(default=None),
     to_date: date | None = Query(default=None),

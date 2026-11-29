@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -337,3 +337,92 @@ async def test_poultry_upsert_requires_at_least_one_day(market_ready, db: AsyncS
         headers=bearer(staff_tokens),
     )
     assert empty.status_code == 422
+
+
+async def test_admin_district_hubs_lists_geo_and_maps_hub(market_ready, db: AsyncSession) -> None:
+    client, _tokens, _today = market_ready
+    role = (await db.execute(select(Role).where(Role.name == 'staff'))).scalar_one()
+    user = (await db.execute(select(User).where(User.email == tokens_email(client)))).scalar_one()
+    user.role_id = role.id
+    await db.commit()
+    staff_tokens = await relogin(client, tokens_email(client))
+
+    response = await client.get(
+        '/api/v1/market/admin/district-hubs',
+        params={'q': 'Pune', 'limit': 10},
+        headers=bearer(staff_tokens),
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body['total'] >= 1
+    assert body['items']
+    first = body['items'][0]
+    assert 'state' in first
+    assert 'district' in first
+    assert 'hub' in first
+    assert first['hub']  # resolved NECC hub name
+
+
+async def test_farmer_cannot_list_admin_district_hubs(market_ready) -> None:
+    client, tokens, _today = market_ready
+    response = await client.get(
+        '/api/v1/market/admin/district-hubs',
+        params={'limit': 5},
+        headers=bearer(tokens),
+    )
+    assert response.status_code == 403
+
+
+async def test_poultry_dashboard_calendar_strict_no_carry(market_ready, db: AsyncSession) -> None:
+    client, tokens, today = market_ready
+    zone = (await db.execute(select(MarketEggZone).where(MarketEggZone.necc_name == 'Pune'))).scalar_one()
+    anchor = today - timedelta(days=3)
+    db.add(
+        MarketPoultryDaily(
+            zone_id=zone.id,
+            product='culls',
+            rate_date=anchor,
+            price=Decimal('40.00'),
+            source='manual',
+        )
+    )
+    await db.commit()
+
+    dash = await client.get(
+        '/api/v1/market/dashboard',
+        params={'zone': 'Pune'},
+        headers=bearer(tokens),
+    )
+    assert dash.status_code == 200, dash.text
+    rates = {card['id']: card for card in dash.json()['rates']}
+    assert 'culls' in rates
+    assert rates['culls']['value'] == ''
+    assert rates['culls']['previousValue'] == ''
+    assert rates['culls']['nextValue'] == ''
+
+
+async def test_poultry_sheet_calendar_triplet_strict(market_ready, db: AsyncSession) -> None:
+    client, tokens, today = market_ready
+    zone = (await db.execute(select(MarketEggZone).where(MarketEggZone.necc_name == 'Pune'))).scalar_one()
+    anchor = today - timedelta(days=3)
+    db.add(
+        MarketPoultryDaily(
+            zone_id=zone.id,
+            product='culls',
+            rate_date=anchor,
+            price=Decimal('40.00'),
+            source='manual',
+        )
+    )
+    await db.commit()
+
+    sheet = await client.get(
+        '/api/v1/market/poultry/sheet',
+        params={'product': 'culls', 'zone': 'Pune', 'year': today.year, 'month': today.month},
+        headers=bearer(tokens),
+    )
+    assert sheet.status_code == 200, sheet.text
+    body = sheet.json()
+    assert body['today'] is None
+    assert body['yesterday'] is None
+    assert body['tomorrow'] is None

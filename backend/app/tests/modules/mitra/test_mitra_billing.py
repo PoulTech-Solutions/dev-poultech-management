@@ -80,9 +80,9 @@ async def test_billing_expense_profit_export(client: AsyncClient, seeded) -> Non
     profit = await client.get(f'/api/v1/mitra/units/{unit_id}/profit-summary', headers=bearer(tokens))
     assert profit.status_code == 200
     body = profit.json()
-    assert Decimal(body['income_inr']) == Decimal('15000.00')
+    assert Decimal(body['income_inr']) == Decimal('15100.00')
     assert Decimal(body['expenses_inr']) == Decimal('5000')
-    assert Decimal(body['profit_inr']) == Decimal('10000.00')
+    assert Decimal(body['profit_inr']) == Decimal('10100.00')
     assert Decimal(body['to_receive_inr']) == Decimal('5000.00')
     assert Decimal(body['to_pay_inr']) == Decimal('3000.00')
 

@@ -27,6 +27,6 @@ async def fetch_necc_sheet_html(settings: Settings, *, year: int, month: int) ->
 
 
 def parse_necc_html(html: str):
-    from app.modules.market.necc_parser import parse_necc_suggested_prices
+    from app.modules.market.necc_parser import parse_necc_all_egg_prices
 
-    return parse_necc_suggested_prices(html)
+    return parse_necc_all_egg_prices(html)

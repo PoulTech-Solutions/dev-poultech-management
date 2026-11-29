@@ -61,9 +61,10 @@ PERMISSIONS: dict[str, tuple[str, tuple[str, ...]]] = {
     'services:read': ('Own service requests', ('farm_owner', 'farm_member', 'staff', 'admin', 'super_admin')),
     'services:write': ('Book a service', ('farm_owner',)),
     'services:fulfil': ('Work queue: assign, update, upload reports', ('staff', 'admin', 'super_admin')),
-    # Phase 1 (pre-billing): `user` may use Mitra until subscription gates land in profile.
-    'mitra:read': ('Farm records', ('user', 'farm_owner', 'admin', 'super_admin')),
-    'mitra:write': ('Daily records, stock, billing', ('user', 'farm_owner')),
+    # Owner Farm Mitra — not for staff/admin (platform view uses admin:mitra:read).
+    'mitra:read': ('Owner farm units and records', ('user', 'farm_owner')),
+    'mitra:write': ('Create or update units, records, billing', ('user', 'farm_owner')),
+    'mitra:delete': ('Delete units, records, billing lines', ('user', 'farm_owner')),
     'user:read:self': ('Read own profile', tuple(ROLES)),
     'user:write:self': ('Update own profile', tuple(ROLES)),
     'user:delete:self': ('Deactivate own account', ('farm_owner', 'user', 'admin', 'super_admin')),

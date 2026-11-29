@@ -133,6 +133,25 @@ class MarketDayPrice(BaseModel):
     price: str | None
 
 
+class AdminDistrictHubItem(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    state: str
+    district: str
+    hub: str
+    match_status: str
+
+
+class AdminDistrictHubListResponse(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    items: list[AdminDistrictHubItem]
+    total: int
+    limit: int
+    offset: int
+    has_more: bool
+
+
 class ManualPoultryRateUpsertRequest(_StrictModel):
     product: Literal['culls', 'broilers']
     zone: str = Field(min_length=1, max_length=120)

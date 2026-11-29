@@ -17,12 +17,14 @@ from app.core.exceptions import ConflictError, ForbiddenError
 from app.core.market_errors import MarketDataUnavailableError
 from app.core.redis_conn import get_redis
 from app.db.models.users import User
+from app.modules.geo.repository import GeoRepository
 from app.modules.market.calendar_util import list_recent_months, week_day_span, week_of_month
 from app.modules.market.necc_client import fetch_necc_sheet_html, parse_necc_html
-from app.modules.market.pricing_util import neighbor_on_sheet, spot_from_sheet
 from app.modules.market.products import MANUAL_PRODUCTS, POULTRY_PRODUCTS
 from app.modules.market.repository import MarketRepository
 from app.modules.market.schemas import (
+    AdminDistrictHubItem,
+    AdminDistrictHubListResponse,
     ManualPoultryRateReadResponse,
     ManualPoultryRateUpsertResponse,
     MarketCompareResponse,
@@ -104,12 +106,42 @@ class MarketService:
         self._repo = MarketRepository(db)
         self._users = UsersRepository(db)
 
+    async def _egg_calendar_triplet(
+        self,
+        zone_id: uuid.UUID,
+        today: date,
+    ) -> tuple[Decimal | None, Decimal | None, Decimal | None]:
+        """IST calendar yesterday / today / tomorrow — empty when NECC has no row."""
+        dates = (
+            today - timedelta(days=1),
+            today,
+            today + timedelta(days=1),
+        )
+        hits = await self._repo.prices_on_dates(zone_id, list(dates))
+        return hits.get(dates[0]), hits.get(dates[1]), hits.get(dates[2])
+
+    async def _poultry_calendar_triplet(
+        self,
+        zone_id: uuid.UUID,
+        product: str,
+        today: date,
+    ) -> tuple[Decimal | None, Decimal | None, Decimal | None]:
+        """IST calendar yesterday / today / tomorrow — empty when staff has not published that day."""
+        dates = (
+            today - timedelta(days=1),
+            today,
+            today + timedelta(days=1),
+        )
+        hits = await self._repo.poultry_prices_on_dates(zone_id, product, list(dates))
+        return hits.get(dates[0]), hits.get(dates[1]), hits.get(dates[2])
+
     async def sync_necc(self, *, year: int | None = None, month: int | None = None) -> int:
         today = _today_ist()
         year = year or today.year
         month = month or today.month
         run = await self._repo.begin_sync(year, month)
         try:
+            await self._repo.lock_necc_sheet_sync(year, month)
             html = await fetch_necc_sheet_html(self._settings, year=year, month=month)
             parsed = parse_necc_html(html)
             payload = [(row.name, year, month, row.daily, row.sheet_average) for row in parsed]
@@ -117,10 +149,13 @@ class MarketService:
             await self._repo.finish_sync(run, status='ok', rows=count, error=None)
             await self._db.commit()
             await self._invalidate_dashboard_cache()
+            await self._bump_egg_epoch()
             log.info('necc_sync_ok', year=year, month=month, rows=count)
             return count
         except Exception as exc:
-            await self._repo.finish_sync(run, status='error', rows=0, error=str(exc)[:500])
+            await self._db.rollback()
+            err_run = await self._repo.begin_sync(year, month)
+            await self._repo.finish_sync(err_run, status='error', rows=0, error=str(exc)[:500])
             await self._db.commit()
             log.warning('necc_sync_failed', year=year, month=month, error=str(exc))
             raise
@@ -296,14 +331,10 @@ class MarketService:
                     price=_decimal_str(month_map[day]),
                 )
             )
-        yday, tday, tmrw = None, None, None
-        if today.year == year and today.month == month:
-            td = today.day
-            tday = _decimal_str(month_map[td]) if td in month_map else None
-            if td - 1 in month_map:
-                yday = _decimal_str(month_map[td - 1])
-            if td + 1 in month_map:
-                tmrw = _decimal_str(month_map[td + 1])
+        prev_p, today_p, next_p = await self._egg_calendar_triplet(zone.id, today)
+        yday = _decimal_str(prev_p) if prev_p is not None else None
+        tday = _decimal_str(today_p) if today_p is not None else None
+        tmrw = _decimal_str(next_p) if next_p is not None else None
         return MarketEggSheetResponse(
             zone=zone_name,
             year=year,
@@ -460,14 +491,10 @@ class MarketService:
                 )
             )
         month_avg = sum(month_map.values(), Decimal(0)) / Decimal(len(month_map))
-        yday, tday, tmrw = None, None, None
-        if today.year == year and today.month == month:
-            td = today.day
-            tday = _decimal_str(month_map[td]) if td in month_map else None
-            if td - 1 in month_map:
-                yday = _decimal_str(month_map[td - 1])
-            if td + 1 in month_map:
-                tmrw = _decimal_str(month_map[td + 1])
+        prev_p, today_p, next_p = await self._poultry_calendar_triplet(zone.id, product, today)
+        yday = _decimal_str(prev_p) if prev_p is not None else None
+        tday = _decimal_str(today_p) if today_p is not None else None
+        tmrw = _decimal_str(next_p) if next_p is not None else None
         return MarketPoultrySheetResponse(
             product=product,
             zone=zone_name,
@@ -580,6 +607,14 @@ class MarketService:
                 code='rate_conflict',
             ) from None
         await self._bump_rates_epoch()
+        await self._invalidate_dashboard_cache()
+        log.info(
+            'poultry_rates_upsert_ok',
+            product=product,
+            zone=zone_name,
+            zones_updated=len(target_names),
+            apply_all=apply_all_zones,
+        )
         read = await self.read_manual_poultry_rates(
             product=product, zone_name=zone_name, actor_role=actor_role
         )
@@ -620,6 +655,72 @@ class MarketService:
                 'Staff cannot change yesterday or today once that day has a rate. Ask an admin.',
                 code='rate_locked',
             )
+
+    async def list_admin_district_hubs(
+        self,
+        *,
+        q: str | None = None,
+        state: str | None = None,
+        hub: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> AdminDistrictHubListResponse:
+        """Staff picker: geo district + state mapped to one NECC hub (rates still per hub)."""
+        cap = min(max(limit, 1), 50)
+        off = max(offset, 0)
+        geo = GeoRepository(self._db)
+        known = set(await self._repo.list_zone_names())
+        fallback = self._settings.market_default_zone or DEFAULT_FALLBACK_ZONE
+
+        def _row_item(st: str, dist: str) -> AdminDistrictHubItem:
+            zone, _, status = resolve_zone_name(
+                preferred=None,
+                village_city=None,
+                district=dist,
+                state=st,
+                tehsil=None,
+                pincode=None,
+                known_zones=known,
+                fallback=fallback,
+            )
+            return AdminDistrictHubItem(state=st, district=dist, hub=zone, match_status=status)
+
+        items: list[AdminDistrictHubItem] = []
+        hub_filter = (hub or '').strip() or None
+        if hub_filter:
+            _, catalog_total = await geo.list_district_catalog(q=q, state=state, limit=1, offset=0)
+            batch = 100
+            cursor = 0
+            while len(items) < cap and cursor < catalog_total:
+                rows, _ = await geo.list_district_catalog(
+                    q=q, state=state, limit=batch, offset=cursor
+                )
+                if not rows:
+                    break
+                for st, dist in rows:
+                    item = _row_item(st, dist)
+                    if item.hub == hub_filter:
+                        items.append(item)
+                        if len(items) >= cap:
+                            break
+                cursor += batch
+            return AdminDistrictHubListResponse(
+                items=items,
+                total=len(items),
+                limit=cap,
+                offset=0,
+                has_more=False,
+            )
+
+        rows, total = await geo.list_district_catalog(q=q, state=state, limit=cap, offset=off)
+        items = [_row_item(st, dist) for st, dist in rows]
+        return AdminDistrictHubListResponse(
+            items=items,
+            total=total,
+            limit=cap,
+            offset=off,
+            has_more=off + len(items) < total,
+        )
 
     async def read_manual_poultry_rates(
         self, *, product: str, zone_name: str, actor_role: str = 'staff'
@@ -702,19 +803,9 @@ class MarketService:
                 details=[{'field': 'zone', 'message': selected}],
             )
 
-        # Use latest published NECC day when today's column is still blank (avoids empty cards).
-        try:
-            sheet_day, spot_p, is_live_today = spot_from_sheet(month_map, today.day)
-        except ValueError as exc:
-            raise MarketDataUnavailableError(
-                'No egg prices on the current NECC sheet for this zone'
-            ) from exc
-        price_as_of = date(today.year, today.month, sheet_day).isoformat()
-        prev_p = neighbor_on_sheet(month_map, sheet_day, -1)
-        if prev_p is None and sheet_day == 1:
-            prev_p = await self._repo.price_on_date(zone.id, today - timedelta(days=1))
-        next_p = neighbor_on_sheet(month_map, sheet_day, 1)
-        today_p = spot_p
+        prev_p, today_p, next_p = await self._egg_calendar_triplet(zone.id, today)
+        is_live_today = today_p is not None
+        price_as_of = today.isoformat() if is_live_today else None
 
         month_series = [float(month_map[d]) for d in sorted(month_map)]
         year_rows = await self._repo.monthly_averages(zone.id, months=12)
@@ -727,7 +818,9 @@ class MarketService:
             if p is not None:
                 history.append(float(p))
 
-        change = float(today_p - prev_p) if prev_p is not None else 0.0
+        change = (
+            float(today_p - prev_p) if today_p is not None and prev_p is not None else 0.0
+        )
         sync = await self._repo.latest_successful_sync()
         fetched_at = sync.finished_at.isoformat() if sync and sync.finished_at else None
         summary = await self._repo.month_summary(zone.id, today.year, today.month)
@@ -764,13 +857,19 @@ class MarketService:
             if card is None:
                 continue
             poultry_cards.append(card)
-            today_for_change = Decimal(card.value)
-            prev_for_change = Decimal(card.previousValue) if card.previousValue else today_for_change
+            if card.value:
+                today_for_change = Decimal(card.value)
+                prev_for_change = (
+                    Decimal(card.previousValue) if card.previousValue else today_for_change
+                )
+                pchange = round(float(today_for_change - prev_for_change), 2)
+            else:
+                pchange = 0.0
             ticker.append(
                 MarketTickerItem(
                     label=POULTRY_PRODUCTS[product]['ticker_label'],
                     value=card.value,
-                    change=round(float(today_for_change - prev_for_change), 2),
+                    change=pchange,
                     zone=selected,
                 )
             )
@@ -809,13 +908,9 @@ class MarketService:
             month_map = await self._repo.prices_for_zone_month(zone.id, today.year, today.month)
             if not month_map:
                 continue
-            try:
-                sheet_day, today_p, _ = spot_from_sheet(month_map, today.day)
-            except ValueError:
+            prev_p, today_p, _ = await self._egg_calendar_triplet(zone.id, today)
+            if today_p is None:
                 continue
-            prev_p = neighbor_on_sheet(month_map, sheet_day, -1)
-            if prev_p is None and sheet_day == 1:
-                prev_p = await self._repo.price_on_date(zone.id, today - timedelta(days=1))
             change = float(today_p - prev_p) if prev_p is not None else 0.0
             items.append(
                 MarketTickerItem(
@@ -852,8 +947,12 @@ class MarketService:
         return f'{self._cache_key(user_id, zone_query, profile)}:p{epoch}'
 
     async def _rates_epoch(self) -> int:
-        raw = await _redis_get('market:poultry:epoch')
-        return int(raw) if raw else 0
+        egg = await _redis_get('market:egg:epoch')
+        poultry = await _redis_get('market:poultry:epoch')
+        return max(int(egg) if egg else 0, int(poultry) if poultry else 0)
+
+    async def _bump_egg_epoch(self) -> None:
+        await _redis_incr('market:egg:epoch')
 
     async def _bump_rates_epoch(self) -> None:
         await _redis_incr('market:poultry:epoch')
@@ -866,34 +965,25 @@ class MarketService:
         today: date,
     ) -> MarketRateCard | None:
         meta = POULTRY_PRODUCTS[product]
+        if not await self._repo.poultry_has_any(zone_id, product):
+            return None
+
         since = today - timedelta(days=370)
         daily_rows = await self._repo.poultry_prices_since(zone_id, product, since)
-        if not daily_rows:
-            return None
-
-        def carried(target: date) -> Decimal | None:
-            last: Decimal | None = None
-            for published, price in daily_rows:
-                if published > target:
-                    break
-                last = price
-            return last
-
-        today_p = carried(today)
-        if today_p is None:
-            return None
-        prev_p = carried(today - timedelta(days=1))
-        by_date = dict(daily_rows)
-        next_p = by_date.get(today + timedelta(days=1))
+        history_dates = [today - timedelta(days=offset) for offset in range(6, -1, -1)]
+        triplet_dates = (today - timedelta(days=1), today, today + timedelta(days=1))
+        lookup_dates = list(dict.fromkeys([*history_dates, *triplet_dates]))
+        hits = await self._repo.poultry_prices_on_dates(zone_id, product, lookup_dates)
+        prev_p, today_p, next_p = (
+            hits.get(triplet_dates[0]),
+            hits.get(triplet_dates[1]),
+            hits.get(triplet_dates[2]),
+        )
         month_map = await self._repo.poultry_prices_for_month(zone_id, product, today.year, today.month)
-        month_series = [float(month_map[d]) for d in sorted(month_map)] if month_map else [float(today_p)]
+        month_series = [float(month_map[d]) for d in sorted(month_map)] if month_map else []
         year_series = _poultry_month_averages(daily_rows, today) or month_series[-12:]
-        history: list[float] = []
-        for offset in range(6, -1, -1):
-            p = carried(today - timedelta(days=offset))
-            if p is not None:
-                history.append(float(p))
-        if not history:
+        history = [float(hits[d]) for d in history_dates if d in hits]
+        if not history and month_series:
             history = month_series[-7:] if len(month_series) >= 7 else month_series
 
         return MarketRateCard(
@@ -902,7 +992,7 @@ class MarketService:
             unit=meta['unit'],
             source='manual',
             live=True,
-            value=_decimal_str(today_p),
+            value=_optional_price_str(today_p),
             previousValue=_optional_price_str(prev_p),
             nextValue=_optional_price_str(next_p),
             month=month_series,

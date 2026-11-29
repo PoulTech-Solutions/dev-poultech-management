@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from app.modules.market.necc_parser import parse_necc_suggested_prices
+from app.modules.market.necc_parser import parse_necc_all_egg_prices, parse_necc_suggested_prices
 
 FIXTURE = Path(__file__).resolve().parents[2] / 'fixtures' / 'necc_sample.html'
 
@@ -22,3 +22,11 @@ def test_parse_necc_sample_rows() -> None:
 def test_parse_missing_section_raises() -> None:
     with pytest.raises(ValueError, match='section not found'):
         parse_necc_suggested_prices('<html></html>')
+
+
+def test_parse_includes_prevailing_hubs() -> None:
+    html = FIXTURE.read_text(encoding='utf-8')
+    rows = parse_necc_all_egg_prices(html)
+    names = {row.name for row in rows}
+    assert 'Bhopal' in names
+    assert 'Pune' in names

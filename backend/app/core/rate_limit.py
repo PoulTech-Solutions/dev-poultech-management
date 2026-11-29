@@ -33,6 +33,7 @@ LIMITS: dict[str, tuple[int, int]] = {
     'admin:write': (30, 60),
     'mitra:read': (120, 60),
     'mitra:write': (60, 60),
+    'mitra:delete': (60, 60),
     'mitra:export': (20, 3600),
 }
 
