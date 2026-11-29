@@ -90,6 +90,10 @@ _CONSTRAINT_MESSAGES = {
     'uq_mitra_expense_bill': ('bill_no', 'This bill number is already used on this unit'),
     'uq_mitra_gst_slab_owner_hsn': ('hsn_sac', 'This HSN/SAC is already in your rate list'),
     'uq_mitra_unit_billing_settings_unit_id': ('unit_id', 'Billing settings already exist for this unit'),
+    'uq_platform_orders_idempotency': ('idempotency_key', 'Checkout already started with this key'),
+    'uq_platform_payments_gateway': ('gateway_payment_id', 'Payment already recorded'),
+    'uq_platform_coupons_code': ('code', 'Coupon code already exists'),
+    'uq_platform_plans_code_version': ('code', 'Plan version already exists'),
 }
 
 

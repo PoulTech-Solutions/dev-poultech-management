@@ -124,6 +124,16 @@ class Settings(BaseSettings):
 
     login_otp_expiry_notice: int = Field(default=5, ge=1, le=60)
 
+    razorpay_key_id: str = ''
+    razorpay_key_secret: str = ''
+    razorpay_webhook_secret: str = ''
+    razorpay_mode: Literal['mock', 'test', 'live'] = 'mock'
+    billing_gst_rate_bps: int = Field(default=1800, ge=0, le=5000)
+    billing_refund_window_days: int = Field(default=7, ge=0, le=90)
+    billing_refund_execute_minutes: int = Field(default=120, ge=30, le=10_080)
+    billing_allow_admin_self_approve: bool = False
+    billing_checkout_ttl_minutes: int = Field(default=30, ge=5, le=120)
+
     @model_validator(mode='after')
     def _finalise(self) -> 'Settings':
         if not self.otp_transport_key:

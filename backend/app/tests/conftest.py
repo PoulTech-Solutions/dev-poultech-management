@@ -57,6 +57,18 @@ _TABLES = (
     'role_permissions',
     'permissions',
     'roles',
+    'platform_invoices',
+    'platform_checkout_leads',
+    'platform_user_checkout_discounts',
+    'platform_webhook_events',
+    'platform_refunds',
+    'platform_refund_requests',
+    'platform_payments',
+    'platform_orders',
+    'platform_subscriptions',
+    'platform_billing_settings',
+    'platform_coupons',
+    'platform_plans',
 )
 
 

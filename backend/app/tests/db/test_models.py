@@ -28,6 +28,18 @@ EXPECTED_TABLES = {
     'mitra_farm_units',
     'mitra_daily_records',
     'mitra_hatchery_batches',
+    'platform_plans',
+    'platform_coupons',
+    'platform_billing_settings',
+    'platform_subscriptions',
+    'platform_orders',
+    'platform_payments',
+    'platform_refund_requests',
+    'platform_refunds',
+    'platform_webhook_events',
+    'platform_user_checkout_discounts',
+    'platform_checkout_leads',
+    'platform_invoices',
 }
 
 

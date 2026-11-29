@@ -75,6 +75,21 @@ PERMISSIONS: dict[str, tuple[str, tuple[str, ...]]] = {
     'admin:users:manage': ('Change role, deactivate, reactivate', ('admin', 'super_admin')),
     'admin:roles:promote': ('Promote or demote an admin', ('super_admin',)),
     'admin:mitra:read': ('Platform Mitra farms and sales', ('admin', 'super_admin')),
+    'billing:checkout': ('Purchase app subscription', ('user', 'farm_owner')),
+    'billing:subscribers:read': (
+        'Read platform subscriber list (read-only)',
+        ('staff', 'admin', 'super_admin'),
+    ),
+    'billing:leads:read': (
+        'Read pricing/checkout funnel leads',
+        ('staff', 'admin', 'super_admin'),
+    ),
+    'billing:refund:request': ('Request a platform payment refund', ('staff', 'admin', 'super_admin')),
+    'billing:refund:approve': ('Approve platform refund requests', ('admin', 'super_admin')),
+    'billing:plans:manage': ('Create and edit subscription plans', ('admin', 'super_admin')),
+    'billing:coupons:manage': ('Create and edit checkout coupons', ('admin', 'super_admin')),
+    'billing:discount:assign': ('Assign per-user checkout percent off', ('admin', 'super_admin')),
+    'billing:settings:manage': ('Platform billing policy settings', ('admin', 'super_admin')),
 }
 
 

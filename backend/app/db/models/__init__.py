@@ -17,6 +17,20 @@ from app.db.models.mitra import (
     MitraUnitBillingSettings,
 )
 from app.db.models.oauth import OAuthAccount
+from app.db.models.platform_billing import (
+    PlatformBillingSetting,
+    PlatformCheckoutLead,
+    PlatformCoupon,
+    PlatformInvoice,
+    PlatformOrder,
+    PlatformPayment,
+    PlatformPlan,
+    PlatformRefund,
+    PlatformRefundRequest,
+    PlatformSubscription,
+    PlatformUserCheckoutDiscount,
+    PlatformWebhookEvent,
+)
 from app.db.models.profile import UserProfile
 from app.db.models.roles import Permission, Role, role_permissions
 from app.db.models.sessions import UserSession
@@ -40,6 +54,18 @@ __all__ = [
     'MitraUnitBillingSettings',
     'OAuthAccount',
     'Permission',
+    'PlatformBillingSetting',
+    'PlatformCheckoutLead',
+    'PlatformCoupon',
+    'PlatformInvoice',
+    'PlatformOrder',
+    'PlatformPayment',
+    'PlatformPlan',
+    'PlatformRefund',
+    'PlatformRefundRequest',
+    'PlatformSubscription',
+    'PlatformUserCheckoutDiscount',
+    'PlatformWebhookEvent',
     'Role',
     'User',
     'UserProfile',

@@ -20,7 +20,7 @@ celery_app = Celery(
     'poultech',
     broker=settings.celery_broker_url,
     backend=settings.celery_result_backend,
-    include=['app.tasks.email', 'app.tasks.market'],
+    include=['app.tasks.email', 'app.tasks.market', 'app.tasks.billing'],
 )
 
 celery_app.conf.update(
@@ -63,6 +63,7 @@ celery_app.conf.update(
     task_routes={
         'app.tasks.email.*': {'queue': 'email'},
         'app.tasks.market.*': {'queue': 'scheduled'},
+        'app.tasks.billing.*': {'queue': 'billing'},
     },
     beat_schedule={
         'market-sync-necc-egg-rates': {
