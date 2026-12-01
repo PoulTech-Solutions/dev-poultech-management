@@ -7,6 +7,13 @@ from app.db.models.market import (
     MarketPoultryDaily,
     MarketSyncRun,
 )
+from app.db.models.marketplace import (
+    MarketplaceCart,
+    MarketplaceCartItem,
+    MarketplaceOrder,
+    MarketplaceOrderItem,
+    MarketplaceProduct,
+)
 from app.db.models.mitra import (
     MitraBillingSale,
     MitraDailyRecord,
@@ -45,6 +52,11 @@ __all__ = [
     'MarketEggZone',
     'MarketPoultryDaily',
     'MarketSyncRun',
+    'MarketplaceCart',
+    'MarketplaceCartItem',
+    'MarketplaceOrder',
+    'MarketplaceOrderItem',
+    'MarketplaceProduct',
     'MitraBillingSale',
     'MitraDailyRecord',
     'MitraExpense',

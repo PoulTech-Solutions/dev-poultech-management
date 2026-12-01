@@ -40,6 +40,11 @@ EXPECTED_TABLES = {
     'platform_user_checkout_discounts',
     'platform_checkout_leads',
     'platform_invoices',
+    'marketplace_products',
+    'marketplace_carts',
+    'marketplace_cart_items',
+    'marketplace_orders',
+    'marketplace_order_items',
 }
 
 
