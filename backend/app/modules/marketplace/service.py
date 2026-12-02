@@ -9,7 +9,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.core.deps import CurrentUserData
 from app.core.exceptions import AppError, ConflictError, ForbiddenError, NotFoundError
-from app.db.models.marketplace import MarketplaceCartItem, MarketplaceOrder, MarketplaceOrderItem, MarketplaceProduct
+from app.db.models.marketplace import (
+    MarketplaceCartItem,
+    MarketplaceOrder,
+    MarketplaceOrderItem,
+    MarketplaceProduct,
+)
 from app.modules.marketplace.constants import (
     CHECKOUT_TTL_MINUTES,
     MARKETPLACE_CATEGORIES,

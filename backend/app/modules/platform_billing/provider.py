@@ -50,14 +50,18 @@ class RazorpayProvider:
     def mock_mode(self) -> bool:
         if self._settings.razorpay_mode == 'mock':
             return True
-        if not self._settings.razorpay_key_id or not self._settings.razorpay_key_secret:
-            return True
-        return False
+        return not self._settings.razorpay_key_id or not self._settings.razorpay_key_secret
 
     def _auth(self) -> tuple[str, str]:
         return (self._settings.razorpay_key_id, self._settings.razorpay_key_secret)
 
-    def _raise_gateway(self, *, action: str, response: httpx.Response | None = None, exc: Exception | None = None) -> None:
+    def _raise_gateway(
+        self,
+        *,
+        action: str,
+        response: httpx.Response | None = None,
+        exc: Exception | None = None,
+    ) -> None:
         detail = None
         status = None
         if response is not None:

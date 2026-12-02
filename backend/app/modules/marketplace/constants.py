@@ -48,7 +48,7 @@ def paise_to_inr(paise: int) -> float:
 
 
 def inr_to_paise(amount: float) -> int:
-    return max(0, int(round(amount * 100)))
+    return max(0, round(amount * 100))
 
 
 def compute_gst(subtotal_paise: int, gst_bps: int = MARKETPLACE_GST_BPS) -> tuple[int, int]:

@@ -69,9 +69,11 @@ def test_live_create_order_gateway_error():
     client.__enter__.return_value = client
     client.__exit__.return_value = False
 
-    with patch('app.modules.platform_billing.provider.httpx.Client', return_value=client):
-        with pytest.raises(AppError) as exc:
-            provider.create_order(amount_paise=100, receipt='r1')
+    with (
+        patch('app.modules.platform_billing.provider.httpx.Client', return_value=client),
+        pytest.raises(AppError) as exc,
+    ):
+        provider.create_order(amount_paise=100, receipt='r1')
     assert exc.value.code == 'payment_gateway_error'
 
 
@@ -82,9 +84,11 @@ def test_live_create_order_network_error():
     client.__enter__.return_value = client
     client.__exit__.return_value = False
 
-    with patch('app.modules.platform_billing.provider.httpx.Client', return_value=client):
-        with pytest.raises(AppError) as exc:
-            provider.create_order(amount_paise=100, receipt='r1')
+    with (
+        patch('app.modules.platform_billing.provider.httpx.Client', return_value=client),
+        pytest.raises(AppError) as exc,
+    ):
+        provider.create_order(amount_paise=100, receipt='r1')
     assert exc.value.code == 'payment_gateway_error'
 
 
