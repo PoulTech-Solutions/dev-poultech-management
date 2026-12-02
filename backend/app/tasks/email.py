@@ -172,19 +172,26 @@ def _smtp_send(msg: EmailMessage) -> None:
     if not user or not password:
         raise RuntimeError('EMAIL_BACKEND=smtp requires SMTP_USER and SMTP_PASSWORD (Brevo SMTP key)')
 
+    # Keep short: Railway and similar hosts often block outbound SMTP; a long
+    # connect hang surfaces as a frontend axios timeout (15s).
+    connect_timeout = 8 if settings.email_inline else 30
     log.info(
         'smtp_connecting',
         host=settings.smtp_host,
         port=settings.smtp_port,
         tls=settings.smtp_use_tls,
+        timeout=connect_timeout,
     )
     # Brevo: port 587 STARTTLS + AUTH LOGIN. Do not skip login (Mailpit had no AUTH).
     if settings.smtp_port == 465:
         smtp: smtplib.SMTP = smtplib.SMTP_SSL(
-            settings.smtp_host, settings.smtp_port, timeout=30, context=ssl.create_default_context()
+            settings.smtp_host,
+            settings.smtp_port,
+            timeout=connect_timeout,
+            context=ssl.create_default_context(),
         )
     else:
-        smtp = smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=30)
+        smtp = smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=connect_timeout)
     try:
         smtp.ehlo()
         if settings.smtp_use_tls and settings.smtp_port != 465:
@@ -202,8 +209,46 @@ def _smtp_send(msg: EmailMessage) -> None:
         raise smtplib.SMTPRecipientsRefused(refused)
 
 
+def _brevo_http_send(*, to: str, subject: str, text: str, html_body: str) -> None:
+    """Send via Brevo transactional HTTP API (HTTPS — works when SMTP is blocked)."""
+    import httpx
+
+    settings = get_settings()
+    api_key = settings.brevo_api_key.strip()
+    if not api_key:
+        raise RuntimeError('EMAIL_BACKEND=brevo requires BREVO_API_KEY (xkeysib-… from Brevo dashboard)')
+
+    payload = {
+        'sender': {'name': settings.smtp_from_name, 'email': settings.smtp_from},
+        'to': [{'email': to}],
+        'replyTo': {'email': settings.smtp_from, 'name': settings.smtp_from_name},
+        'subject': subject,
+        'textContent': text,
+        'htmlContent': html_body,
+    }
+    log.info('brevo_api_sending', to=to, subject=subject)
+    with httpx.Client(timeout=12.0) as client:
+        response = client.post(
+            settings.brevo_api_url,
+            headers={
+                'api-key': api_key,
+                'accept': 'application/json',
+                'content-type': 'application/json',
+            },
+            json=payload,
+        )
+    if response.status_code >= 400:
+        log.error(
+            'brevo_api_failed',
+            status=response.status_code,
+            body=response.text[:500],
+        )
+        response.raise_for_status()
+    log.info('brevo_api_sent', status=response.status_code)
+
+
 def _deliver(to: str, subject: str, body: str) -> None:
-    """Console backend in dev, real SMTP otherwise."""
+    """Console / Brevo HTTP / SMTP."""
     settings = get_settings()
     if settings.email_backend == 'console':
         print(
@@ -211,6 +256,13 @@ def _deliver(to: str, subject: str, body: str) -> None:
             flush=True,
         )
         log.info('email_printed_to_console', to=to, subject=subject)
+        return
+    if settings.email_backend == 'brevo':
+        msg = _render_generic(to, subject, body)
+        text = msg.get_body(preferencelist=('plain',)).get_content()
+        html_part = msg.get_body(preferencelist=('html',))
+        html_body = html_part.get_content() if html_part else f'<pre>{html.escape(body)}</pre>'
+        _brevo_http_send(to=to, subject=subject, text=text, html_body=html_body)
         return
     _smtp_send(_render_generic(to, subject, body))
 
@@ -225,7 +277,54 @@ def _deliver_otp(to: str, subject: str, *, display_name: str, otp: str, purpose:
         )
         log.info('email_printed_to_console', to=to, subject=subject)
         return
+    if settings.email_backend == 'brevo':
+        text = _otp_plain(display_name, otp, purpose, minutes)
+        html_body = _otp_html(display_name, otp, purpose, minutes)
+        # Always mirror OTP in logs for APP_ENV=dev (demo @poultech.dev has no inbox).
+        if settings.app_env == 'dev':
+            print(
+                f'\n===== DEV EMAIL (Brevo + logs) =====\n'
+                f'To: {to}\nSubject: {subject}\n\n{text}\n=====================\n',
+                flush=True,
+            )
+        try:
+            _brevo_http_send(to=to, subject=subject, text=text, html_body=html_body)
+        except Exception as exc:
+            # Do not fail login/signup in trial/dev when Brevo rejects (401 IP/key,
+            # undeliverable .dev addresses, etc.). OTP is already in logs above.
+            if settings.app_env == 'dev':
+                log.error(
+                    'brevo_otp_failed_dev_fallback',
+                    error=type(exc).__name__,
+                    detail=str(exc)[:300],
+                    to=to,
+                    purpose=purpose,
+                )
+                return
+            raise
+        return
     _smtp_send(_render_otp(to, subject, display_name=display_name, otp=otp, purpose=purpose, minutes=minutes))
+
+
+def deliver_otp_email_now(
+    *,
+    to: str,
+    subject: str,
+    body: str,
+    purpose: str,
+    session_id: str,
+    display_name: str,
+) -> None:
+    """In-process OTP send (no Celery). Used when EMAIL_INLINE=true or console."""
+    settings = get_settings()
+    try:
+        otp = decrypt_otp_payload(body, session_id=session_id, purpose=purpose)
+    except Exception as exc:
+        log.error('otp_payload_undecryptable', error=type(exc).__name__, purpose=purpose)
+        raise
+    minutes = max(round(settings.otp_ttl_seconds / 60), 1)
+    _deliver_otp(to, subject, display_name=display_name, otp=otp, purpose=purpose, minutes=minutes)
+    log.info('otp_email_sent', to=to, purpose=purpose)
 
 
 @celery_app.task(base=_SendTask, name='app.tasks.email.send_email')
@@ -246,15 +345,11 @@ def send_otp_email(
     display_name: str,
 ) -> None:
     """Send an OTP mail, unsealing the code only inside this process."""
-    settings = get_settings()
-    try:
-        otp = decrypt_otp_payload(body, session_id=session_id, purpose=purpose)
-    except Exception as exc:
-        log.error('otp_payload_undecryptable', error=type(exc).__name__, purpose=purpose)
-        return
-
-    minutes = max(round(settings.otp_ttl_seconds / 60), 1)
-    # Delivered inline: chaining send_email from a worker would occupy two slots
-    # per OTP and can deadlock the queue under load.
-    _deliver_otp(to, subject, display_name=display_name, otp=otp, purpose=purpose, minutes=minutes)
-    log.info('otp_email_sent', to=to, purpose=purpose)
+    deliver_otp_email_now(
+        to=to,
+        subject=subject,
+        body=body,
+        purpose=purpose,
+        session_id=session_id,
+        display_name=display_name,
+    )

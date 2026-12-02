@@ -93,8 +93,12 @@ async def refresh_token(
 async def logout(user: CurrentUser, auth: AuthS, settings: SettingsDep) -> Response:
     await auth.logout(user_id=user.user_id, session_id=user.session_id)
     response = Response(status_code=204)
+    samesite = settings.refresh_cookie_samesite
     response.delete_cookie(
-        settings.refresh_cookie_name, path='/api/v1/auth', samesite=settings.refresh_cookie_samesite
+        settings.refresh_cookie_name,
+        path='/api/v1/auth',
+        samesite=samesite,
+        secure=settings.is_prod or samesite == 'none',
     )
     return response
 

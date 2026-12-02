@@ -6,6 +6,9 @@
 *.pem
 keys/
 **/keys/
+backend/LOCAL_DEV_USERS.md
+backend/scripts/_ensure_dev_users.py
+backend/scripts/_seed_billing_plans.py
 
 # --- Python ---
 __pycache__/

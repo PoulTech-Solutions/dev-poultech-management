@@ -174,12 +174,12 @@ class AuthService:
     async def _enqueue(
         self, *, to: str, subject: str, purpose: str, session_id: str, sealed: str, name: str
     ) -> None:
-        from app.tasks.email import send_otp_email
+        from app.tasks.email import deliver_otp_email_now, send_otp_email
 
-        # Local console mode: print OTP in the API process (no Celery worker needed).
-        if self._s.email_backend == 'console':
+        # Console / EMAIL_INLINE: send in-process (no Celery worker / no task retry).
+        if self._s.email_backend == 'console' or self._s.email_inline:
             await asyncio.to_thread(
-                send_otp_email.run,
+                deliver_otp_email_now,
                 to=to,
                 subject=subject,
                 purpose=purpose,
@@ -783,12 +783,32 @@ class AuthService:
 
     # --------------------------------------------------------------- google
 
+    @staticmethod
+    def _verify_google_id_token(raw_token: str, audience: str) -> dict[str, Any]:
+        """Verify a Google ID token off the event loop.
+
+        Prefer IPv4 when fetching Google JWKS: on some Windows hosts IPv6 to
+        ``googleapis.com`` hangs and would otherwise freeze the whole API.
+        """
+        import socket
+
+        import urllib3.util.connection as urllib3_cn
+
+        previous = urllib3_cn.allowed_gai_family
+        try:
+            urllib3_cn.allowed_gai_family = lambda: socket.AF_INET
+            return google_id_token.verify_oauth2_token(
+                raw_token, google_requests.Request(), audience=audience
+            )
+        finally:
+            urllib3_cn.allowed_gai_family = previous
+
     async def google(self, id_token: str, request: Request) -> tuple[Issued, dict[str, Any]]:
         if not self._s.google_client_id:
             raise AuthError('google_not_configured', 'Google sign-in is not configured.', status=503)
         try:
-            claims = google_id_token.verify_oauth2_token(
-                id_token, google_requests.Request(), audience=self._s.google_client_id
+            claims = await asyncio.to_thread(
+                self._verify_google_id_token, id_token, self._s.google_client_id
             )
         except Exception as exc:
             log.info('google_token_rejected', error=type(exc).__name__)
@@ -884,13 +904,17 @@ class AuthService:
         response = JSONResponse(body, status_code=status_code)
         if issued.refresh_token:
             max_age = issued.cookie_max_age or (self._s.refresh_token_days * 86400)
+            # Cross-site SPA (e.g. localhost → Railway HTTPS) needs SameSite=None,
+            # and browsers require Secure whenever SameSite is None.
+            samesite = self._s.refresh_cookie_samesite
+            secure = self._s.is_prod or samesite == 'none'
             response.set_cookie(
                 self._s.refresh_cookie_name,
                 issued.refresh_token,
                 max_age=max_age,
                 httponly=True,
-                secure=self._s.is_prod,
-                samesite=self._s.refresh_cookie_samesite,
+                secure=secure,
+                samesite=samesite,
                 path='/api/v1/auth',
             )
         return response
