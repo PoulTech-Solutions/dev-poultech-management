@@ -24,6 +24,8 @@ os.environ.setdefault('REDIS_FAKE', '1')
 os.environ['RATE_LIMIT_ENABLED'] = 'false'
 # OTP tests enqueue Celery eager in-process; console avoids SMTP/Brevo from host `.env`.
 os.environ['EMAIL_BACKEND'] = 'console'
+# Keep OTP-on for this suite unless a test overrides it (dev .env may set OTP_ENABLED=false).
+os.environ.setdefault('OTP_ENABLED', 'true')
 
 import pytest
 import pytest_asyncio
@@ -48,6 +50,7 @@ _TABLES = (
     'mitra_expenses',
     'mitra_hatchery_batches',
     'mitra_daily_records',
+    'mitra_farms',
     'mitra_farm_units',
     'user_sessions',
     'oauth_accounts',

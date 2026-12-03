@@ -247,6 +247,9 @@ def send_otp_email(
 ) -> None:
     """Send an OTP mail, unsealing the code only inside this process."""
     settings = get_settings()
+    if not settings.otp_enabled:
+        log.info('otp_email_skipped', to=to, purpose=purpose, reason='otp_disabled')
+        return
     try:
         otp = decrypt_otp_payload(body, session_id=session_id, purpose=purpose)
     except Exception as exc:

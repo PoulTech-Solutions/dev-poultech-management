@@ -5,6 +5,7 @@ import structlog
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy.exc import IntegrityError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -91,6 +92,10 @@ _CONSTRAINT_MESSAGES = {
     'uq_mitra_gst_slab_owner_hsn': ('hsn_sac', 'This HSN/SAC is already in your rate list'),
     'uq_mitra_unit_billing_settings_unit_id': ('unit_id', 'Billing settings already exist for this unit'),
     'uq_platform_orders_idempotency': ('idempotency_key', 'Checkout already started with this key'),
+    'uq_marketplace_orders_idempotency': (
+        'idempotency_key',
+        'Checkout already started with this key',
+    ),
     'uq_platform_payments_gateway': ('gateway_payment_id', 'Payment already recorded'),
     'uq_platform_coupons_code': ('code', 'Coupon code already exists'),
     'uq_platform_plans_code_version': ('code', 'Plan version already exists'),
@@ -125,7 +130,12 @@ async def http_error_handler(_request: Request, exc: StarletteHTTPException) -> 
 
 async def integrity_error_handler(_request: Request, exc: IntegrityError) -> JSONResponse:
     name = _constraint_name(exc)
-    log.warning('integrity_error', constraint=name or 'unknown', exc_info=exc)
+    # Expected conflict (409). One line is enough; the SQLAlchemy stack is not a crash.
+    log.warning(
+        'integrity_error',
+        constraint=name or 'unknown',
+        error=type(exc.orig).__name__ if exc.orig is not None else type(exc).__name__,
+    )
     field, message = _CONSTRAINT_MESSAGES.get(
         name, ('detail', 'This value is already taken or no longer valid')
     )
@@ -139,6 +149,14 @@ async def validation_error_handler(_request: Request, exc: RequestValidationErro
         for e in exc.errors()
     ]
     return JSONResponse(_body('validation_error', 'Invalid request data', details), status_code=422)
+
+
+async def redis_timeout_handler(_request: Request, exc: Exception) -> JSONResponse:
+    log.warning('redis_timeout', error=str(exc))
+    return JSONResponse(
+        _body('unavailable', 'The service is busy. Try again in a moment.'),
+        status_code=503,
+    )
 
 
 async def unhandled_error_handler(_request: Request, exc: Exception) -> JSONResponse:
@@ -158,4 +176,5 @@ def register_exception_handlers(app: FastAPI) -> None:
     register(StarletteHTTPException, http_error_handler)
     register(IntegrityError, integrity_error_handler)
     register(RequestValidationError, validation_error_handler)
+    register(RedisTimeoutError, redis_timeout_handler)
     register(Exception, unhandled_error_handler)

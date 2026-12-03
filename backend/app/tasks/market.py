@@ -17,8 +17,8 @@ log = structlog.get_logger()
     autoretry_for=(Exception,),
     retry_backoff=True,
     retry_kwargs={'max_retries': 2},
-    soft_time_limit=120,
-    time_limit=180,
+    soft_time_limit=840,
+    time_limit=900,
 )
 def sync_necc_egg_rates(_self: Task, current_only: bool = False) -> dict:
     settings = get_settings()

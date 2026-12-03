@@ -237,3 +237,16 @@ async def test_refund_request_approve_execute(client: AsyncClient, seeded, db: A
 
     await staff_client.aclose()
     await admin_client.aclose()
+
+
+async def test_razorpay_webhook_empty_body_returns_validation_error(client: AsyncClient) -> None:
+    response = await client.post('/api/v1/webhooks/razorpay', content=b'')
+    assert response.status_code == 400
+    assert response.json()['error']['code'] == 'validation_error'
+
+
+async def test_razorpay_webhook_mock_accepts_json(client: AsyncClient) -> None:
+    payload = {'event': 'payment.captured', 'payload': {'payment': {'entity': {'id': 'pay_mock_1'}}}}
+    response = await client.post('/api/v1/webhooks/razorpay', json=payload)
+    assert response.status_code == 200
+    assert response.json()['status'] == 'accepted'

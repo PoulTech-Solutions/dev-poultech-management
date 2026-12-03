@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import calendar
 import uuid
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
@@ -97,6 +98,34 @@ def _optional_price_str(value: Decimal | None) -> str:
 
 def _today_ist() -> date:
     return datetime.now(ZoneInfo('Asia/Kolkata')).date()
+
+
+def _visible_month_last_day(year: int, month: int, today: date) -> int | None:
+    """Egg sheets: current month stops today. Future months are closed."""
+    if month < 1 or month > 12 or year > today.year or year < today.year - 4:
+        return None
+    if year == today.year and month > today.month:
+        return None
+    if (year, month) == (today.year, today.month):
+        return today.day
+    return calendar.monthrange(year, month)[1]
+
+
+def _poultry_horizon(today: date) -> date:
+    """Culls/broilers: one extra calendar day after today (IST tomorrow)."""
+    return today + timedelta(days=1)
+
+
+def _visible_poultry_month_last_day(year: int, month: int, today: date) -> int | None:
+    """Days through tomorrow. The slot rolls when the date, month, or year changes."""
+    if month < 1 or month > 12 or year < today.year - 4:
+        return None
+    horizon = _poultry_horizon(today)
+    if (year, month) > (horizon.year, horizon.month):
+        return None
+    if (year, month) == (horizon.year, horizon.month):
+        return horizon.day
+    return calendar.monthrange(year, month)[1]
 
 
 class MarketService:
@@ -214,6 +243,8 @@ class MarketService:
         since = date(today.year - 4, 1, 1)
         grouped: dict[int, dict[int, set[int]]] = defaultdict(lambda: defaultdict(set))
         for year, month, day in await self._repo.published_dates_for_zone(zone.id, since=since):
+            if date(year, month, day) > today:
+                continue
             grouped[year][month].add(day)
         years = sorted(grouped, reverse=True)[:5]
         months = {str(year): sorted(grouped[year]) for year in years}
@@ -258,8 +289,10 @@ class MarketService:
                 raise MarketDataUnavailableError(
                     f'No egg prices for {zone_name} in {sheet_year}-{sheet_month:02d}'
                 )
-            series = [float(month_map[d]) for d in sorted(month_map)]
-            for day in sorted(month_map):
+            cutoff = _visible_month_last_day(sheet_year, sheet_month, today)
+            visible_days = [d for d in sorted(month_map) if cutoff is not None and d <= cutoff]
+            series = [float(month_map[d]) for d in visible_days]
+            for day in visible_days:
                 points.append(
                     MarketTrendPoint(
                         date=date(sheet_year, sheet_month, day).isoformat(),
@@ -268,8 +301,11 @@ class MarketService:
                 )
         elif window == 'year':
             year_rows = await self._repo.monthly_averages_for_year(zone.id, sheet_year)
-            series = [float(avg) for _, _, avg in year_rows]
+            series = []
             for y, m, avg in year_rows:
+                if date(int(y), int(m), 1) > today.replace(day=1):
+                    continue
+                series.append(float(avg))
                 points.append(MarketTrendPoint(date=f'{y}-{m:02d}', value=float(avg)))
         else:
             if not month_map:
@@ -286,6 +322,8 @@ class MarketService:
                 trend_week = week
             else:
                 start, end = 1, 31
+            cutoff = _visible_month_last_day(sheet_year, sheet_month, today) or 0
+            end = min(end, cutoff)
             days = [d for d in sorted(month_map) if start <= d <= end]
             if week is None:
                 days = days[-7:]
@@ -322,8 +360,11 @@ class MarketService:
             raise MarketDataUnavailableError(f'No synced NECC sheet for {zone_name} {year}-{month:02d}')
         summary = await self._repo.month_summary(zone.id, year, month)
         today = _today_ist()
+        cutoff = _visible_month_last_day(year, month, today)
         days: list[MarketDayPrice] = []
         for day in sorted(month_map):
+            if cutoff is None or day > cutoff:
+                continue
             days.append(
                 MarketDayPrice(
                     day=day,
@@ -331,6 +372,8 @@ class MarketService:
                     price=_decimal_str(month_map[day]),
                 )
             )
+        if not days:
+            raise MarketDataUnavailableError(f'No synced NECC sheet for {zone_name} {year}-{month:02d}')
         prev_p, today_p, next_p = await self._egg_calendar_triplet(zone.id, today)
         yday = _decimal_str(prev_p) if prev_p is not None else None
         tday = _decimal_str(today_p) if today_p is not None else None
@@ -360,19 +403,18 @@ class MarketService:
         zone = await self._repo.get_zone_by_name(zone_name)
         assert zone is not None
         today = _today_ist()
-        since = date(today.year - 4, 1, 1)
-        grouped: dict[int, dict[int, set[int]]] = defaultdict(lambda: defaultdict(set))
-        for year, month, day in await self._repo.published_poultry_dates_for_zone(
-            zone.id, product, since=since
-        ):
-            grouped[year][month].add(day)
-        years = sorted(grouped, reverse=True)[:5]
-        months = {str(year): sorted(grouped[year]) for year in years}
-        weeks = {
-            f'{year}-{month:02d}': sorted({week_of_month(day) for day in days})
-            for year in years
-            for month, days in grouped[year].items()
-        }
+        horizon = _poultry_horizon(today)
+        # Through tomorrow. Next month/year opens only when tomorrow falls there.
+        years = list(range(horizon.year, today.year - 5, -1))
+        months: dict[str, list[int]] = {}
+        weeks: dict[str, list[int]] = {}
+        for year in years:
+            last_month = horizon.month if year == horizon.year else 12
+            months[str(year)] = list(range(1, last_month + 1))
+            for month in range(1, last_month + 1):
+                last = _visible_poultry_month_last_day(year, month, today)
+                assert last is not None
+                weeks[f'{year}-{month:02d}'] = list(range(1, week_of_month(last) + 1))
         return MarketCoverageResponse(zone=zone_name, years=years, months=months, weeks=weeks)
 
     async def poultry_trend(
@@ -399,52 +441,30 @@ class MarketService:
         today = _today_ist()
         sheet_year = year or today.year
         sheet_month = month or today.month
+        if window == 'year':
+            if sheet_year > today.year or sheet_year < today.year - 4:
+                raise MarketDataUnavailableError(
+                    f'No {product} rates for {zone_name} {sheet_year}'
+                )
+            last_day = None
+        else:
+            last_day = _visible_poultry_month_last_day(sheet_year, sheet_month, today)
+            if last_day is None:
+                raise MarketDataUnavailableError(
+                    f'No {product} rates for {zone_name} {sheet_year}-{sheet_month:02d}'
+                )
         month_map = await self._repo.poultry_prices_for_month(zone.id, product, sheet_year, sheet_month)
         unit = POULTRY_PRODUCTS[product]['unit']
 
         points: list[MarketTrendPoint] = []
-        series: list[float]
+        series: list[float] = []
         trend_week: int | None = None
         if window == 'month':
-            if not month_map:
-                raise MarketDataUnavailableError(
-                    f'No {product} rates for {zone_name} in {sheet_year}-{sheet_month:02d}'
-                )
-            series = [float(month_map[d]) for d in sorted(month_map)]
+            # Saved days through tomorrow. Days with no rate stay off the line.
+            assert last_day is not None
             for day in sorted(month_map):
-                points.append(
-                    MarketTrendPoint(
-                        date=date(sheet_year, sheet_month, day).isoformat(),
-                        value=float(month_map[day]),
-                    )
-                )
-        elif window == 'year':
-            year_rows = await self._repo.poultry_monthly_averages_for_year(zone.id, product, sheet_year)
-            if not year_rows:
-                raise MarketDataUnavailableError(f'No {product} rates for {zone_name} in {sheet_year}')
-            series = [float(avg) for _, _, avg in year_rows]
-            for y, m, avg in year_rows:
-                points.append(MarketTrendPoint(date=f'{y}-{m:02d}', value=float(avg)))
-        else:
-            if not month_map:
-                raise MarketDataUnavailableError(
-                    f'No {product} rates for {zone_name} in {sheet_year}-{sheet_month:02d}'
-                )
-            if week is not None:
-                from app.core.exceptions import AppError
-
-                try:
-                    start, end = week_day_span(sheet_year, sheet_month, week)
-                except ValueError as exc:
-                    raise AppError(str(exc), code='validation_error') from exc
-                trend_week = week
-            else:
-                start, end = 1, 31
-            days = [d for d in sorted(month_map) if start <= d <= end]
-            if week is None:
-                days = days[-7:]
-            series = []
-            for day in days:
+                if day > last_day:
+                    continue
                 val = float(month_map[day])
                 series.append(val)
                 points.append(
@@ -453,8 +473,46 @@ class MarketService:
                         value=val,
                     )
                 )
-        if not series:
-            raise MarketDataUnavailableError('No trend data for this window')
+        elif window == 'year':
+            year_rows = await self._repo.poultry_monthly_averages_for_year(
+                zone.id, product, sheet_year
+            )
+            # A month with no saved rows is omitted. Months after tomorrow are omitted.
+            horizon_month = _poultry_horizon(today).replace(day=1)
+            for y, m, avg in year_rows:
+                if date(int(y), int(m), 1) > horizon_month:
+                    continue
+                series.append(float(avg))
+                points.append(MarketTrendPoint(date=f'{y}-{m:02d}', value=float(avg)))
+        else:
+            assert last_day is not None
+            if week is not None:
+                from app.core.exceptions import AppError
+
+                try:
+                    start, end = week_day_span(sheet_year, sheet_month, week)
+                except ValueError as exc:
+                    raise AppError(str(exc), code='validation_error') from exc
+                end = min(end, last_day)
+                if start > last_day:
+                    raise MarketDataUnavailableError(
+                        f'No {product} rates for {zone_name} {sheet_year}-{sheet_month:02d}'
+                    )
+                trend_week = week
+            else:
+                end = last_day
+                start = max(1, end - 6)
+            for day in range(start, end + 1):
+                if day not in month_map:
+                    continue
+                val = float(month_map[day])
+                series.append(val)
+                points.append(
+                    MarketTrendPoint(
+                        date=date(sheet_year, sheet_month, day).isoformat(),
+                        value=val,
+                    )
+                )
         return MarketTrendResponse(
             zone=zone_name,
             window=window,
@@ -476,21 +534,28 @@ class MarketService:
         zone = await self._repo.get_zone_by_name(zone_name)
         assert zone is not None
         month_map = await self._repo.poultry_prices_for_month(zone.id, product, year, month)
-        if not month_map:
+        today = _today_ist()
+        last_day = _visible_poultry_month_last_day(year, month, today)
+        if last_day is None:
             raise MarketDataUnavailableError(
                 f'No {product} rates for {zone_name} {year}-{month:02d}'
             )
-        today = _today_ist()
         days: list[MarketDayPrice] = []
-        for day in sorted(month_map):
+        visible_prices: list[Decimal] = []
+        for day in range(1, last_day + 1):
+            price = month_map.get(day)
+            if price is not None:
+                visible_prices.append(price)
             days.append(
                 MarketDayPrice(
                     day=day,
                     date=date(year, month, day).isoformat(),
-                    price=_decimal_str(month_map[day]),
+                    price=_decimal_str(price) if price is not None else None,
                 )
             )
-        month_avg = sum(month_map.values(), Decimal(0)) / Decimal(len(month_map))
+        month_avg = (
+            sum(visible_prices, Decimal(0)) / Decimal(len(visible_prices)) if visible_prices else None
+        )
         prev_p, today_p, next_p = await self._poultry_calendar_triplet(zone.id, product, today)
         yday = _decimal_str(prev_p) if prev_p is not None else None
         tday = _decimal_str(today_p) if today_p is not None else None
@@ -503,7 +568,7 @@ class MarketService:
             today=tday,
             yesterday=yday,
             tomorrow=tmrw,
-            month_average=_decimal_str(month_avg),
+            month_average=_decimal_str(month_avg) if month_avg is not None else None,
             days=days,
         )
 
@@ -732,24 +797,25 @@ class MarketService:
         zone = await self._repo.get_zone_by_name(zone_name)
         assert zone is not None
         today_d = _today_ist()
-        today_row = await self._repo.latest_poultry_on_or_before(zone.id, product, today_d)
         yday = today_d - timedelta(days=1)
-        y_row = await self._repo.latest_poultry_on_or_before(zone.id, product, yday)
+        # Exact calendar dates only: a day nobody entered stays empty (UI shows N/A).
+        today_p = await self._repo.poultry_price_on_date(zone.id, product, today_d)
+        y_p = await self._repo.poultry_price_on_date(zone.id, product, yday)
         next_p = await self._repo.poultry_price_on_date(zone.id, product, today_d + timedelta(days=1))
-        today_exact = today_row is not None and today_row[0] == today_d
-        y_exact = y_row is not None and y_row[0] == yday
+        today_exact = today_p is not None
+        y_exact = y_p is not None
         can_override = actor_role in {RoleName.ADMIN, RoleName.SUPER_ADMIN}
         return ManualPoultryRateReadResponse(
             product=product,
             zone=zone_name,
             source='manual',
-            today=_decimal_str(today_row[1]) if today_row else None,
-            yesterday=_decimal_str(y_row[1]) if y_row else None,
+            today=_decimal_str(today_p) if today_p is not None else None,
+            yesterday=_decimal_str(y_p) if y_p is not None else None,
             tomorrow=_decimal_str(next_p) if next_p is not None else None,
-            today_source_date=today_row[0].isoformat() if today_row else None,
-            yesterday_source_date=y_row[0].isoformat() if y_row else None,
-            today_carried=bool(today_row) and not today_exact,
-            yesterday_carried=bool(y_row) and not y_exact,
+            today_source_date=today_d.isoformat() if today_exact else None,
+            yesterday_source_date=yday.isoformat() if y_exact else None,
+            today_carried=False,
+            yesterday_carried=False,
             today_editable=can_override or not today_exact,
             yesterday_editable=can_override or not y_exact,
             tomorrow_editable=True,
@@ -857,19 +923,17 @@ class MarketService:
             if card is None:
                 continue
             poultry_cards.append(card)
-            if card.value:
-                today_for_change = Decimal(card.value)
-                prev_for_change = (
-                    Decimal(card.previousValue) if card.previousValue else today_for_change
-                )
-                pchange = round(float(today_for_change - prev_for_change), 2)
-            else:
-                pchange = 0.0
+            if not card.value:
+                continue
+            today_for_change = Decimal(card.value)
+            prev_for_change = (
+                Decimal(card.previousValue) if card.previousValue else today_for_change
+            )
             ticker.append(
                 MarketTickerItem(
                     label=POULTRY_PRODUCTS[product]['ticker_label'],
                     value=card.value,
-                    change=pchange,
+                    change=round(float(today_for_change - prev_for_change), 2),
                     zone=selected,
                 )
             )
@@ -944,7 +1008,7 @@ class MarketService:
         profile: object | None = None,
     ) -> str:
         epoch = await self._rates_epoch()
-        return f'{self._cache_key(user_id, zone_query, profile)}:p{epoch}'
+        return f'{self._cache_key(user_id, zone_query, profile)}:p{epoch}:{_today_ist().isoformat()}'
 
     async def _rates_epoch(self) -> int:
         egg = await _redis_get('market:egg:epoch')
@@ -965,9 +1029,8 @@ class MarketService:
         today: date,
     ) -> MarketRateCard | None:
         meta = POULTRY_PRODUCTS[product]
-        if not await self._repo.poultry_has_any(zone_id, product):
-            return None
-
+        # Always return the card. Missing yesterday/today/tomorrow stay empty (UI shows N/A).
+        # Do not hide the product when this zone has no manual rows yet.
         since = today - timedelta(days=370)
         daily_rows = await self._repo.poultry_prices_since(zone_id, product, since)
         history_dates = [today - timedelta(days=offset) for offset in range(6, -1, -1)]
@@ -981,10 +1044,9 @@ class MarketService:
         )
         month_map = await self._repo.poultry_prices_for_month(zone_id, product, today.year, today.month)
         month_series = [float(month_map[d]) for d in sorted(month_map)] if month_map else []
-        year_series = _poultry_month_averages(daily_rows, today) or month_series[-12:]
+        # Real entries only: months/days nobody entered are left out, never filled.
+        year_series = _poultry_month_averages(daily_rows, today)
         history = [float(hits[d]) for d in history_dates if d in hits]
-        if not history and month_series:
-            history = month_series[-7:] if len(month_series) >= 7 else month_series
 
         return MarketRateCard(
             id=meta['id'],
@@ -1022,6 +1084,4 @@ def _poultry_month_averages(rows: list[tuple[date, Decimal]], anchor: date, coun
         vals = buckets.get((year, month))
         if vals:
             series.append(float(sum(vals) / len(vals)))
-        elif series:
-            series.append(series[-1])
     return series

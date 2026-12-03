@@ -35,6 +35,9 @@ from app.modules.mitra.schemas import (
     DailyRecordListResponse,
     DailyRecordResponse,
     DailyRecordUpsertRequest,
+    FarmCreateRequest,
+    FarmListResponse,
+    FarmResponse,
     FarmTypeListResponse,
     FarmTypeOption,
     FarmUnitCreateRequest,
@@ -42,9 +45,11 @@ from app.modules.mitra.schemas import (
     FarmUnitResponse,
     FarmUnitTrashListResponse,
     FarmUnitUpdateRequest,
+    FarmUpdateRequest,
     HatcheryBatchListResponse,
     HatcheryBatchResponse,
     HatcheryBatchUpsertRequest,
+    ShedCreateRequest,
 )
 from app.modules.mitra.service import MitraService
 
@@ -92,6 +97,43 @@ async def mitra_dashboard(
     )
 
 
+@router.get('/farms', dependencies=MitraReadLimit)
+async def list_farms(user: MitraReader, mitra: MitraS) -> FarmListResponse:
+    return await mitra.list_farms(user.user_id)
+
+
+@router.post('/farms', status_code=201, dependencies=MitraWriteLimit)
+async def create_farm(payload: FarmCreateRequest, user: MitraWriter, mitra: MitraS) -> FarmResponse:
+    """Create a farm with auto Shed 1."""
+    return await mitra.create_farm(user.user_id, payload)
+
+
+@router.get('/farms/{farm_id}', dependencies=MitraReadLimit)
+async def get_farm(farm_id: uuid.UUID, user: MitraReader, mitra: MitraS) -> FarmResponse:
+    return await mitra.get_farm(user.user_id, farm_id)
+
+
+@router.patch('/farms/{farm_id}', dependencies=MitraWriteLimit)
+async def update_farm(
+    farm_id: uuid.UUID, payload: FarmUpdateRequest, user: MitraWriter, mitra: MitraS
+) -> FarmResponse:
+    return await mitra.update_farm(user.user_id, farm_id, payload)
+
+
+@router.delete('/farms/{farm_id}', status_code=204, dependencies=MitraDeleteLimit)
+async def delete_farm(farm_id: uuid.UUID, user: MitraDeleter, mitra: MitraS) -> Response:
+    await mitra.delete_farm(user.user_id, farm_id)
+    return Response(status_code=204)
+
+
+@router.post('/farms/{farm_id}/sheds', status_code=201, dependencies=MitraWriteLimit)
+async def add_shed(
+    farm_id: uuid.UUID, payload: ShedCreateRequest, user: MitraWriter, mitra: MitraS
+) -> FarmUnitResponse:
+    """Add a shed under a farm; name is auto-assigned as Shed N."""
+    return await mitra.add_shed(user.user_id, farm_id, payload)
+
+
 @router.get('/units', dependencies=MitraReadLimit)
 async def list_farm_units(user: MitraReader, mitra: MitraS) -> FarmUnitListResponse:
     return await mitra.list_units(user.user_id)
@@ -107,6 +149,7 @@ async def list_trashed_farm_units(user: MitraReader, mitra: MitraS) -> FarmUnitT
 async def create_farm_unit(
     payload: FarmUnitCreateRequest, user: MitraWriter, mitra: MitraS
 ) -> FarmUnitResponse:
+    """Legacy: creates a farm + Shed 1; returns the shed unit."""
     return await mitra.create_unit(user.user_id, payload)
 
 

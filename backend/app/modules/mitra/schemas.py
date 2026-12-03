@@ -17,7 +17,9 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
 
 
-class FarmUnitCreateRequest(_Strict):
+class FarmCreateRequest(_Strict):
+    """Create a farm; server also creates Shed 1."""
+
     name: str = Field(min_length=1, max_length=120)
     farm_type: FarmUnitType
     contact_phone: str
@@ -48,8 +50,50 @@ class FarmUnitCreateRequest(_Strict):
         return v
 
 
-class FarmUnitUpdateRequest(_Strict):
+# Backward-compatible alias used by POST /mitra/units
+FarmUnitCreateRequest = FarmCreateRequest
+
+
+class ShedCreateRequest(_Strict):
+    """Add a shed under a farm. Name is assigned as Shed N."""
+
+    farm_type: FarmUnitType
+    hatch_date: date | None = None
+    birds_placed: int | None = Field(default=None, ge=0)
+    proprietor: str | None = Field(default=None, max_length=200)
+    notes: str | None = Field(default=None, max_length=4000)
+
+
+class FarmUpdateRequest(_Strict):
     name: str | None = Field(default=None, min_length=1, max_length=120)
+    contact_phone: str | None = None
+    state: str | None = Field(default=None, min_length=2, max_length=100)
+    district: str | None = Field(default=None, min_length=2, max_length=100)
+    tehsil: str | None = Field(default=None, max_length=100)
+    village_city: str | None = Field(default=None, max_length=100)
+    pincode: str | None = None
+    address_line1: str | None = Field(default=None, max_length=255)
+    notes: str | None = Field(default=None, max_length=4000)
+
+    @field_validator('contact_phone')
+    @classmethod
+    def _phone(cls, v: str | None) -> str | None:
+        return normalise_indian_mobile(v) if v is not None else None
+
+    @field_validator('pincode')
+    @classmethod
+    def _pin(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip()
+        if not _PINCODE_RE.fullmatch(v):
+            raise ValueError('Pincode must be six digits')
+        return v
+
+
+class FarmUnitUpdateRequest(_Strict):
+    """Shed update — name is not editable (server-assigned Shed N)."""
+
     contact_phone: str | None = None
     state: str | None = Field(default=None, min_length=2, max_length=100)
     district: str | None = Field(default=None, min_length=2, max_length=100)
@@ -82,6 +126,7 @@ class FarmUnitResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
+    farm_id: uuid.UUID
     name: str
     farm_type: FarmUnitType
     contact_phone: str
@@ -101,6 +146,31 @@ class FarmUnitResponse(BaseModel):
 
 class FarmUnitListResponse(BaseModel):
     items: list[FarmUnitResponse]
+    total: int
+    max_units: int
+
+
+class FarmResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    contact_phone: str
+    state: str
+    district: str
+    tehsil: str | None
+    village_city: str | None
+    pincode: str | None
+    address_line1: str | None
+    notes: str | None
+    created_at: datetime
+    updated_at: datetime
+    sheds: list[FarmUnitResponse] = Field(default_factory=list)
+    shed_count: int = 0
+
+
+class FarmListResponse(BaseModel):
+    items: list[FarmResponse]
     total: int
     max_units: int
 

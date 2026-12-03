@@ -174,6 +174,9 @@ class AuthService:
     async def _enqueue(
         self, *, to: str, subject: str, purpose: str, session_id: str, sealed: str, name: str
     ) -> None:
+        if not self._s.otp_enabled:
+            return
+
         from app.tasks.email import send_otp_email
 
         # Local console mode: print OTP in the API process (no Celery worker needed).
@@ -224,6 +227,10 @@ class AuthService:
         extra: dict[str, str] | None = None,
         display_name: str | None = None,
     ) -> Challenge:
+        if not self._s.otp_enabled:
+            raise AuthError(
+                'otp_disabled', 'Email verification is turned off on this server.', status=503
+            )
         display_name = display_name or self._display_name(user, email.split('@')[0])
         otp = generate_otp()
         sid = session_id or new_otp_session_id()
@@ -309,7 +316,47 @@ class AuthService:
             )
         return role
 
-    async def signup(self, payload: SignupRequest) -> Challenge:
+    async def _finalize_farmer_signup(
+        self,
+        *,
+        email: str,
+        password_hash: str,
+        first_name: str,
+        last_name: str,
+        phone: str,
+        role,
+        leftover: User | None,
+    ) -> None:
+        if await self._repo.phone_taken(phone, exclude_user_id=leftover.id if leftover else None):
+            raise ConflictError('This mobile number is already in use', code='phone_taken')
+        user = leftover
+        if user is None:
+            try:
+                user = await self._repo.create_user(
+                    email=email,
+                    password_hash=password_hash,
+                    role=role,
+                    is_active=True,
+                    is_email_verified=True,
+                )
+            except IntegrityError:
+                await self._db.rollback()
+                raise ConflictError('Email is already registered', code='email_taken') from None
+        else:
+            user.password_hash = password_hash
+            user.is_active = True
+        await self._repo.upsert_profile(
+            user_id=user.id,
+            first_name=first_name,
+            last_name=last_name,
+            phone_e164=phone,
+        )
+        await self._repo.verify_email(user)
+        await self._repo.mark_profile_complete(user.id)
+        await self._db.commit()
+        log.info('email_verified', user_id=str(user.id))
+
+    async def signup(self, payload: SignupRequest) -> Challenge | None:
         """Send the email OTP only. User + profile rows are created in verify_signup."""
         existing = await self._repo.get_by_email_any(payload.email)
         if existing is not None and (existing.deleted_at is not None or existing.is_email_verified):
@@ -320,6 +367,20 @@ class AuthService:
             raise ConflictError('This mobile number is already in use', code='phone_taken')
 
         role = await self._require_default_role()
+        password_hash = await hash_password_async(payload.password)
+        if not self._s.otp_enabled:
+            leftover = existing if existing is not None and existing.deleted_at is None else None
+            await self._finalize_farmer_signup(
+                email=payload.email,
+                password_hash=password_hash,
+                first_name=payload.first_name,
+                last_name=payload.last_name,
+                phone=payload.phone,
+                role=role,
+                leftover=leftover,
+            )
+            return None
+
         extra = {
             'fn': payload.first_name,
             'ln': payload.last_name,
@@ -329,7 +390,7 @@ class AuthService:
         if existing is not None:
             # Leftover unverified row from the old flow: keep the email claim,
             # replace the password, and do not treat it as a live account.
-            existing.password_hash = await hash_password_async(payload.password)
+            existing.password_hash = password_hash
             existing.is_active = False
             existing.is_email_verified = False
             await self._db.commit()
@@ -342,7 +403,7 @@ class AuthService:
                 extra=extra,
             )
 
-        extra['pw'] = await hash_password_async(payload.password)
+        extra['pw'] = password_hash
         log.info('signup_otp_pending', email_masked=mask_email(payload.email))
         return await self._issue_challenge(
             user=None,
@@ -353,6 +414,10 @@ class AuthService:
         )
 
     async def verify_signup(self, payload: OtpVerifyRequest) -> None:
+        if not self._s.otp_enabled:
+            raise AuthError(
+                'otp_disabled', 'This account was registered without email verification.', status=400
+            )
         state = await self._challenge_state(sid=payload.otp_session_id, purpose='signup')
         first_name = state.get('fn', '').strip()
         last_name = state.get('ln', '').strip()
@@ -431,7 +496,7 @@ class AuthService:
 
     # -------------------------------------------------------------- log in
 
-    async def login(self, payload: LoginRequest, request: Request) -> Challenge:
+    async def login(self, payload: LoginRequest, request: Request) -> Challenge | Issued:
         user = await self._repo.get_by_email_any(payload.email)
         if user is None:
             await verify_password_async(payload.password, None)
@@ -489,6 +554,14 @@ class AuthService:
                 # Same body as the verify-otp refusal, so the dialog needs one branch.
                 details=_device_switch_details(active.last_used_at.isoformat()),
             )
+        if not self._s.otp_enabled:
+            return await self._open_session(
+                user,
+                request,
+                remember_me=payload.remember_me,
+                confirm=payload.confirm_device_switch,
+                purpose='login',
+            )
         challenge = await self._issue_challenge(
             user=user,
             email=user.email,
@@ -500,6 +573,8 @@ class AuthService:
         return challenge
 
     async def login_with_otp(self, payload: OtpVerifyRequest, request: Request) -> Issued:
+        if not self._s.otp_enabled:
+            raise AuthError('otp_disabled', 'Sign in with your email and password only.', status=400)
         state = await self._challenge_state(sid=payload.otp_session_id, purpose='login')
         user = await self._repo.get_by_id(uuid.UUID(state['u'])) if state.get('u') else None
         if user is None:
@@ -543,6 +618,8 @@ class AuthService:
         await self._consume(sid=sid, purpose='email_change', otp=otp, identity=identity)
 
     async def resend(self, payload: OtpResendRequest) -> Challenge:
+        if not self._s.otp_enabled:
+            raise AuthError('otp_disabled', 'Email verification is turned off on this server.', status=400)
         purpose = payload.purpose
         if purpose == 'restore':
             raise AuthError('resend_not_allowed', 'Start this step again to get a new code.')
@@ -729,9 +806,33 @@ class AuthService:
             # Unknown, Google-only and deleted all answer the same way: no oracle.
             log.info('forgot_password_noop', email_masked=mask_email(email))
             return None
+        if not self._s.otp_enabled:
+            return None
         return await self._issue_challenge(user=user, email=user.email, purpose='reset')
 
     async def reset_password(self, payload: PasswordResetRequest, request: Request) -> None:
+        if not self._s.otp_enabled:
+            if not payload.email:
+                raise AuthError(
+                    'otp_disabled', 'Provide your account email with the new password.', status=400
+                )
+            user = await self._repo.get_by_email_any(payload.email)
+            if user is None or user.deleted_at is not None or user.password_hash is None:
+                log.info('reset_password_noop', email_masked=mask_email(payload.email))
+                return
+            errors = password_policy_errors(payload.password, user.email)
+            if errors:
+                raise AuthError('weak_password', '; '.join(errors))
+            await self._repo.set_password(
+                user,
+                password_hash=await hash_password_async(payload.password),
+                keep_session_id=None,
+                reason='password_change',
+            )
+            await self._db.commit()
+            log.info('password_reset', user_id=str(user.id), ip=client_ip(request))
+            return
+
         state = await self._challenge_state(sid=payload.otp_session_id, purpose='reset')
         user = await self._repo.get_by_id(uuid.UUID(state['u'])) if state.get('u') else None
         if user is None:
@@ -847,13 +948,20 @@ class AuthService:
 
     # -------------------------------------------------------------- restore
 
-    async def restore_request(self, email: str) -> Challenge | None:
+    async def restore_request(self, email: str, request: Request) -> Challenge | Issued | None:
         user = await self._repo.get_by_email_any(email)
         if user is None or user.deleted_at is None:
             return None
+        if not self._s.otp_enabled:
+            await self._repo.restore_user(user)
+            await self._db.commit()
+            log.info('account_restored', user_id=str(user.id))
+            return await self._open_session(user, request, remember_me=True, purpose='restore', confirm=True)
         return await self._issue_challenge(user=user, email=user.email, purpose='restore')
 
     async def restore_confirm(self, payload: OtpVerifyRequest, request: Request) -> Issued:
+        if not self._s.otp_enabled:
+            raise AuthError('otp_disabled', 'Restore this account from the restore link only.', status=400)
         state = await self._challenge_state(sid=payload.otp_session_id, purpose='restore')
         user = await self._repo.get_including_deleted(uuid.UUID(state['u'])) if state.get('u') else None
         if user is None:
@@ -898,6 +1006,7 @@ class AuthService:
     def generic_challenge(self, purpose: str) -> dict[str, Any]:
         """The 'we will tell you nothing either way' answer for forgot/restore."""
         return {
+            'otp_required': get_settings().otp_enabled,
             'otp_session_id': '',
             'purpose': purpose,
             'expires_in': 0,
@@ -906,8 +1015,15 @@ class AuthService:
             'hint': 'If an account matches, a code is on its way.',
         }
 
+    def signup_complete_payload(self) -> dict[str, Any]:
+        return {
+            'otp_required': False,
+            'message': 'Account created. You can sign in now.',
+        }
+
     def challenge_payload(self, challenge: Challenge) -> dict[str, Any]:
         return {
+            'otp_required': True,
             'otp_session_id': challenge.ticket.session_id,
             'purpose': challenge.purpose,
             'expires_in': challenge.ticket.expires_in,

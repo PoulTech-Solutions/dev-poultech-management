@@ -5,6 +5,7 @@ import uuid
 import structlog
 from sqlalchemy.exc import IntegrityError
 
+from app.core.config import get_settings
 from app.core.constants import RoleName
 from app.core.deps import CurrentUserData
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
@@ -108,13 +109,54 @@ class AdminUsersService:
             has_more=offset + len(items) < total,
         )
 
-    async def start_create(self, actor: CurrentUserData, payload: AdminCreateUserRequest) -> dict:
+    async def _insert_internal_user(
+        self, *, actor: CurrentUserData, payload: AdminCreateUserRequest
+    ) -> AdminUserItem:
+        role = await self._auth.get_role_by_name(payload.role)
+        if role is None:
+            raise ConflictError('Role is not seeded', code='role_missing')
+        password_hash = await hash_password_async(payload.password)
+        try:
+            user = await self._auth.create_user(
+                email=payload.email,
+                password_hash=password_hash,
+                role=role,
+                is_active=True,
+                is_email_verified=True,
+            )
+            await self._auth.upsert_profile(
+                user_id=user.id,
+                first_name=payload.first_name,
+                last_name=payload.last_name,
+                phone_e164=payload.phone,
+            )
+            await self._auth.mark_profile_complete(user.id)
+            await self._db.commit()
+        except IntegrityError:
+            await self._db.rollback()
+            raise ConflictError('Email is already registered', code='email_taken') from None
+        created = await self._repo.get_live(user.id)
+        assert created is not None
+        log.info(
+            'internal_user_created',
+            actor=str(actor.user_id),
+            role=payload.role,
+            user_id=str(user.id),
+            email_verified=True,
+        )
+        return _item(created)
+
+    async def start_create(
+        self, actor: CurrentUserData, payload: AdminCreateUserRequest
+    ) -> dict | AdminUserItem:
         """Email OTP first. The account is inserted only after confirm_create."""
         self._require_create_role(actor, payload.role)
         if await self._auth.email_taken(payload.email):
             raise ConflictError('Email is already registered', code='email_taken')
         if await self._auth.phone_taken(payload.phone):
             raise ConflictError('This mobile number is already in use', code='phone_taken')
+        if not get_settings().otp_enabled:
+            return await self._insert_internal_user(actor=actor, payload=payload)
         role = await self._auth.get_role_by_name(payload.role)
         if role is None:
             raise ConflictError('Role is not seeded', code='role_missing')
@@ -136,6 +178,10 @@ class AdminUsersService:
     async def confirm_create(
         self, actor: CurrentUserData, payload: AdminConfirmUserRequest
     ) -> AdminUserItem:
+        if not get_settings().otp_enabled:
+            raise ForbiddenError(
+                'User was created when you submitted the form', code='otp_disabled'
+            )
         auth = AuthService(self._auth)
         preview = await auth.read_challenge(sid=payload.otp_session_id, purpose='internal_signup')
         if preview.get('ac') != str(actor.user_id):

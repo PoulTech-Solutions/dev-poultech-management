@@ -37,6 +37,7 @@ celery_app.conf.update(
     task_annotations={
         'app.tasks.email.send_otp_email': {'time_limit': 120, 'soft_time_limit': 90},
         'app.tasks.email.send_email': {'time_limit': 120, 'soft_time_limit': 90},
+        'app.tasks.market.sync_necc_egg_rates': {'time_limit': 900, 'soft_time_limit': 840},
     },
     result_expires=3600,
     # Nothing in this batch reads a task result, and storing one makes the *producer*

@@ -48,12 +48,22 @@ async def update_profile(payload: ProfileUpdateRequest, user: CurrentUser, users
     return (await users.update_profile(account, payload, session_id=user.session_id)).model_dump()
 
 
-@router.post('/me/email', status_code=202, dependencies=[Depends(limit('profile:email'))])
+@router.post('/me/email', response_model=None, dependencies=[Depends(limit('profile:email'))])
 async def start_email_change(
-    payload: EmailChangeStartRequest, user: CurrentUser, users: UsersS, auth: AuthDep
-) -> dict:
+    payload: EmailChangeStartRequest,
+    request: Request,
+    user: CurrentUser,
+    users: UsersS,
+    auth: AuthDep,
+) -> Response:
     """Step 1: prove the password; the code goes to the new address."""
-    return await users.email_change_started(user, payload, auth)
+    from fastapi.responses import JSONResponse
+
+    result = await users.email_change_started(user, payload, auth, request)
+    if isinstance(result, tuple):
+        issued, profile = result
+        return auth.token_response(issued, extra={'profile': profile.model_dump()})
+    return JSONResponse(result, status_code=202)
 
 
 @router.post('/me/email/confirm', dependencies=[Depends(limit('profile:email'))])

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+from collections.abc import Coroutine
+from typing import Any
 
 import structlog
 from celery import Task
@@ -9,6 +12,16 @@ from app.core.celery_app import celery_app
 from app.core.config import get_settings
 
 log = structlog.get_logger()
+
+
+def _run_async[T](coro: Coroutine[Any, Any, T]) -> T:
+    """Run async billing work from Celery (eager mode runs inside pytest's event loop)."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
 
 
 @celery_app.task(
@@ -41,7 +54,7 @@ def process_webhook_event(_self: Task, event_id: str) -> dict:
             service = PlatformBillingService(PlatformBillingRepository(db), settings, provider)
             await service.process_webhook_payload(event_id, stored.payload)
 
-    asyncio.run(_run())
+    _run_async(_run())
     log.info('billing_webhook_processed', event_id=event_id)
     return {'status': 'ok', 'event_id': event_id}
 
@@ -80,6 +93,6 @@ def execute_refund(_self: Task, request_id: str, actor_id: str) -> dict:
             )
             return await service.execute_refund(actor, uuid.UUID(request_id))
 
-    result = asyncio.run(_run())
+    result = _run_async(_run())
     log.info('billing_refund_task_done', request_id=request_id)
     return result

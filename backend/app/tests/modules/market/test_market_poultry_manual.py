@@ -164,7 +164,12 @@ async def test_poultry_trend_coverage_and_sheet(market_ready, db: AsyncSession) 
     )
     assert coverage.status_code == 200, coverage.text
     assert coverage.json()['zone'] == 'Pune'
-    assert today.year in coverage.json()['years']
+    cov = coverage.json()
+    assert today.year in cov['years']
+    assert today.year + 1 not in cov['years']
+    assert cov['months'][str(today.year)] == list(range(1, today.month + 1))
+    current_weeks = cov['weeks'][f'{today.year}-{today.month:02d}']
+    assert current_weeks == list(range(1, (today.day - 1) // 7 + 2))
 
     for window in ('month', 'year', 'days'):
         trend = await client.get(
@@ -192,7 +197,7 @@ async def test_poultry_trend_coverage_and_sheet(market_ready, db: AsyncSession) 
     assert sheet.json()['days']
 
 
-async def test_poultry_read_carries_last_published_and_upsert_overwrites(
+async def test_poultry_read_is_exact_date_only_and_upsert_fills_empty_today(
     market_ready, db: AsyncSession
 ) -> None:
     from datetime import timedelta
@@ -222,9 +227,11 @@ async def test_poultry_read_carries_last_published_and_upsert_overwrites(
     )
     assert listed.status_code == 200, listed.text
     body = listed.json()
-    assert body['today'] == '40'
-    assert body['today_carried'] is True
-    assert body['today_source_date'] == (today - timedelta(days=3)).isoformat()
+    # Exact dates only: an older entry must not appear as today's rate.
+    assert body['today'] is None
+    assert body['today_carried'] is False
+    assert body['today_source_date'] is None
+    assert body['today_editable'] is True
 
     second = await client.put(
         '/api/v1/market/admin/poultry-rates',
@@ -373,10 +380,23 @@ async def test_farmer_cannot_list_admin_district_hubs(market_ready) -> None:
     assert response.status_code == 403
 
 
+def _poultry_anchor_same_month_outside_triplet(today: date) -> date:
+    """One rate in the sheet month, but not on yesterday / today / tomorrow (IST triplet)."""
+    triplet = {today - timedelta(days=1), today, today + timedelta(days=1)}
+    for day in range(1, 32):
+        try:
+            candidate = today.replace(day=day)
+        except ValueError:
+            continue
+        if candidate not in triplet:
+            return candidate
+    raise AssertionError('no calendar day outside triplet in current month')
+
+
 async def test_poultry_dashboard_calendar_strict_no_carry(market_ready, db: AsyncSession) -> None:
     client, tokens, today = market_ready
     zone = (await db.execute(select(MarketEggZone).where(MarketEggZone.necc_name == 'Pune'))).scalar_one()
-    anchor = today - timedelta(days=3)
+    anchor = _poultry_anchor_same_month_outside_triplet(today)
     db.add(
         MarketPoultryDaily(
             zone_id=zone.id,
@@ -401,10 +421,46 @@ async def test_poultry_dashboard_calendar_strict_no_carry(market_ready, db: Asyn
     assert rates['culls']['nextValue'] == ''
 
 
+async def test_poultry_uses_pune_when_user_has_no_location(
+    client: AsyncClient, seeded, db: AsyncSession
+) -> None:
+    from zoneinfo import ZoneInfo
+
+    await register_and_verify(client)
+    tokens = await login(client, tokens_email(client))
+    today = datetime.now(ZoneInfo('Asia/Kolkata')).date()
+    await _seed_pune(db, today=today)
+    zone = (await db.execute(select(MarketEggZone).where(MarketEggZone.necc_name == 'Pune'))).scalar_one()
+    db.add(
+        MarketPoultryDaily(
+            zone_id=zone.id,
+            product='culls',
+            rate_date=today,
+            price=Decimal('40.00'),
+            source='manual',
+        )
+    )
+    await db.commit()
+
+    dash = await client.get('/api/v1/market/dashboard', headers=bearer(tokens))
+    assert dash.status_code == 200, dash.text
+    body = dash.json()
+    assert body['metadata']['match_status'] == 'fallback'
+    assert body['metadata']['selected_zone'] == 'Pune'
+    rates = {card['id']: card for card in body['rates']}
+    assert 'eggs' in rates
+    assert 'culls' in rates
+    assert rates['culls']['value'] == '40'
+    assert 'broilers' in rates
+    assert rates['broilers']['value'] == ''
+    assert rates['broilers']['previousValue'] == ''
+    assert rates['broilers']['nextValue'] == ''
+
+
 async def test_poultry_sheet_calendar_triplet_strict(market_ready, db: AsyncSession) -> None:
     client, tokens, today = market_ready
     zone = (await db.execute(select(MarketEggZone).where(MarketEggZone.necc_name == 'Pune'))).scalar_one()
-    anchor = today - timedelta(days=3)
+    anchor = _poultry_anchor_same_month_outside_triplet(today)
     db.add(
         MarketPoultryDaily(
             zone_id=zone.id,
@@ -426,3 +482,37 @@ async def test_poultry_sheet_calendar_triplet_strict(market_ready, db: AsyncSess
     assert body['today'] is None
     assert body['yesterday'] is None
     assert body['tomorrow'] is None
+    by_day = {row['day']: row['price'] for row in body['days']}
+    horizon = today + timedelta(days=1)
+    last = horizon.day if (horizon.year, horizon.month) == (today.year, today.month) else today.day
+    assert list(by_day) == list(range(1, last + 1))
+    for day, price in by_day.items():
+        if anchor <= today and day == anchor.day:
+            assert price == '40'
+        else:
+            assert price is None
+
+
+async def test_poultry_future_period_is_closed(market_ready) -> None:
+    client, tokens, today = market_ready
+    horizon = today + timedelta(days=1)
+    year = horizon.year + 1
+    headers = bearer(tokens)
+    sheet = await client.get(
+        '/api/v1/market/poultry/sheet',
+        params={'product': 'culls', 'zone': 'Pune', 'year': year, 'month': 1},
+        headers=headers,
+    )
+    assert sheet.status_code == 503, sheet.text
+
+    current = await client.get(
+        '/api/v1/market/poultry/sheet',
+        params={'product': 'culls', 'zone': 'Pune', 'year': today.year, 'month': today.month},
+        headers=headers,
+    )
+    assert current.status_code == 200, current.text
+    horizon = today + timedelta(days=1)
+    last = (
+        horizon.day if (horizon.year, horizon.month) == (today.year, today.month) else today.day
+    )
+    assert [row['day'] for row in current.json()['days']] == list(range(1, last + 1))

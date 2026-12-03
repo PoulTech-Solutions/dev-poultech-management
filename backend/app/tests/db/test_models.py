@@ -25,6 +25,7 @@ EXPECTED_TABLES = {
     'mitra_gst_rate_slabs',
     'mitra_unit_billing_settings',
     'mitra_expenses',
+    'mitra_farms',
     'mitra_farm_units',
     'mitra_daily_records',
     'mitra_hatchery_batches',
@@ -40,6 +41,11 @@ EXPECTED_TABLES = {
     'platform_user_checkout_discounts',
     'platform_checkout_leads',
     'platform_invoices',
+    'marketplace_products',
+    'marketplace_carts',
+    'marketplace_cart_items',
+    'marketplace_orders',
+    'marketplace_order_items',
 }
 
 

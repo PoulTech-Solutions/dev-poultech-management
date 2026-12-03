@@ -24,11 +24,53 @@ from app.db.mixins import SoftDeleteMixin, TimestampMixin, UUIDPrimaryKeyMixin
 from app.db.models.users import User
 
 
+class MitraFarm(Base, UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin):
+    """Parent farm grouping one or more sheds (mitra_farm_units)."""
+
+    __tablename__ = 'mitra_farms'
+
+    owner_user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    contact_phone: Mapped[str] = mapped_column(String(16), nullable=False)
+    state: Mapped[str] = mapped_column(String(100), nullable=False)
+    district: Mapped[str] = mapped_column(String(100), nullable=False)
+    tehsil: Mapped[str | None] = mapped_column(String(100))
+    village_city: Mapped[str | None] = mapped_column(String(100))
+    pincode: Mapped[str | None] = mapped_column(String(6))
+    address_line1: Mapped[str | None] = mapped_column(String(255))
+    notes: Mapped[str | None] = mapped_column(Text())
+
+    owner: Mapped[User] = relationship(lazy='raise')
+    units: Mapped[list[MitraFarmUnit]] = relationship(
+        'MitraFarmUnit',
+        back_populates='farm',
+        lazy='raise',
+        foreign_keys='MitraFarmUnit.farm_id',
+    )
+
+    __table_args__ = (
+        CheckConstraint("contact_phone ~ '^[+]91[6-9][0-9]{9}$'", name='ck_mitra_farms_phone'),
+        CheckConstraint("pincode IS NULL OR pincode ~ '^[1-9][0-9]{5}$'", name='ck_mitra_farms_pincode'),
+        Index(
+            'ix_mitra_farms_owner_active',
+            'owner_user_id',
+            postgresql_where=text('deleted_at IS NULL'),
+        ),
+    )
+
+
 class MitraFarmUnit(Base, UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin):
+    """Shed under a Mitra farm. Name is server-assigned (Shed 1, Shed 2, …)."""
+
     __tablename__ = 'mitra_farm_units'
 
     owner_user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True
+    )
+    farm_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey('mitra_farms.id', ondelete='CASCADE'), nullable=False, index=True
     )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     farm_type: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -45,6 +87,9 @@ class MitraFarmUnit(Base, UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin):
     proprietor: Mapped[str | None] = mapped_column(String(200))
 
     owner: Mapped[User] = relationship(lazy='raise')
+    farm: Mapped[MitraFarm] = relationship(
+        'MitraFarm', back_populates='units', lazy='raise', foreign_keys=[farm_id]
+    )
 
     __table_args__ = (
         CheckConstraint(
@@ -59,6 +104,11 @@ class MitraFarmUnit(Base, UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin):
         Index(
             'ix_mitra_farm_units_owner_active',
             'owner_user_id',
+            postgresql_where=text('deleted_at IS NULL'),
+        ),
+        Index(
+            'ix_mitra_farm_units_farm_active',
+            'farm_id',
             postgresql_where=text('deleted_at IS NULL'),
         ),
     )

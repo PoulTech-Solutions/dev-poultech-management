@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import uuid
 from datetime import date
 from decimal import Decimal
@@ -11,6 +12,7 @@ from app.db.models.mitra import (
     MitraBillingSale,
     MitraDailyRecord,
     MitraExpense,
+    MitraFarm,
     MitraFarmUnit,
     MitraGstRateSlab,
     MitraHatcheryBatch,
@@ -39,6 +41,61 @@ class MitraRepository:
             .where(MitraFarmUnit.owner_user_id == owner_user_id, MitraFarmUnit.deleted_at.is_(None))
         )
         return int((await self.db.execute(stmt)).scalar_one())
+
+    async def list_farms(self, owner_user_id: uuid.UUID) -> list[MitraFarm]:
+        stmt = (
+            select(MitraFarm)
+            .where(MitraFarm.owner_user_id == owner_user_id, MitraFarm.deleted_at.is_(None))
+            .order_by(MitraFarm.created_at.asc())
+        )
+        return list((await self.db.execute(stmt)).scalars().all())
+
+    async def get_farm_for_owner(self, owner_user_id: uuid.UUID, farm_id: uuid.UUID) -> MitraFarm | None:
+        stmt = select(MitraFarm).where(
+            MitraFarm.id == farm_id,
+            MitraFarm.owner_user_id == owner_user_id,
+            MitraFarm.deleted_at.is_(None),
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def get_farm_row(self, owner_user_id: uuid.UUID, farm_id: uuid.UUID) -> MitraFarm | None:
+        """Farm row including soft-deleted."""
+        stmt = select(MitraFarm).where(
+            MitraFarm.id == farm_id,
+            MitraFarm.owner_user_id == owner_user_id,
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def add_farm(self, farm: MitraFarm) -> MitraFarm:
+        self.db.add(farm)
+        await self.db.flush()
+        return farm
+
+    async def soft_delete_farm(self, farm: MitraFarm) -> None:
+        from datetime import UTC, datetime
+
+        now = datetime.now(UTC)
+        farm.deleted_at = now
+
+    async def list_units_for_farm(self, farm_id: uuid.UUID) -> list[MitraFarmUnit]:
+        stmt = (
+            select(MitraFarmUnit)
+            .where(MitraFarmUnit.farm_id == farm_id, MitraFarmUnit.deleted_at.is_(None))
+            .order_by(MitraFarmUnit.created_at.asc())
+        )
+        return list((await self.db.execute(stmt)).scalars().all())
+
+    async def next_shed_number(self, farm_id: uuid.UUID) -> int:
+        """Next Shed N index based on max existing Shed N among active+trashed units."""
+        stmt = select(MitraFarmUnit.name).where(MitraFarmUnit.farm_id == farm_id)
+        names = list((await self.db.execute(stmt)).scalars().all())
+        max_n = 0
+        for name in names:
+            if isinstance(name, str) and name.startswith('Shed '):
+                tail = name[5:].strip()
+                if tail.isdigit():
+                    max_n = max(max_n, int(tail))
+        return max_n + 1
 
     async def list_units(self, owner_user_id: uuid.UUID) -> list[MitraFarmUnit]:
         stmt = (
@@ -375,71 +432,169 @@ class MitraRepository:
         from_date: date | None = None,
         to_date: date | None = None,
     ) -> list[dict]:
-        """Per-farm income/expense rollups for the owner dashboard."""
-        units = await self.list_units(owner_user_id)
-        if not units:
+        """Per-farm cards for the owner dashboard (sheds rolled up under farm)."""
+        farms = await self.list_farms(owner_user_id)
+        if not farms:
             return []
 
+        units = await self.list_units(owner_user_id)
+        units_by_farm: dict[uuid.UUID, list[MitraFarmUnit]] = {}
+        for unit in units:
+            units_by_farm.setdefault(unit.farm_id, []).append(unit)
+
         unit_ids = [u.id for u in units]
-        sale_filters = [MitraBillingSale.unit_id.in_(unit_ids)]
-        exp_filters = [MitraExpense.unit_id.in_(unit_ids)]
-        if from_date is not None:
-            sale_filters.append(MitraBillingSale.sale_date >= from_date)
-            exp_filters.append(MitraExpense.expense_date >= from_date)
-        if to_date is not None:
-            sale_filters.append(MitraBillingSale.sale_date <= to_date)
-            exp_filters.append(MitraExpense.expense_date <= to_date)
+        sale_map: dict[uuid.UUID, object] = {}
+        exp_map: dict[uuid.UUID, object] = {}
+        if unit_ids:
+            sale_filters = [MitraBillingSale.unit_id.in_(unit_ids)]
+            exp_filters = [MitraExpense.unit_id.in_(unit_ids)]
+            if from_date is not None:
+                sale_filters.append(MitraBillingSale.sale_date >= from_date)
+                exp_filters.append(MitraExpense.expense_date >= from_date)
+            if to_date is not None:
+                sale_filters.append(MitraBillingSale.sale_date <= to_date)
+                exp_filters.append(MitraExpense.expense_date <= to_date)
 
-        sale_rows = (
-            await self.db.execute(
-                select(
-                    MitraBillingSale.unit_id,
-                    func.count().label('sale_count'),
-                    func.coalesce(func.sum(MitraBillingSale.amount_inr), 0).label('income_inr'),
-                    func.coalesce(func.sum(MitraBillingSale.balance_inr), 0).label('to_receive_inr'),
-                    func.coalesce(func.sum(MitraBillingSale.quantity), 0).label('units_sold'),
+            sale_rows = (
+                await self.db.execute(
+                    select(
+                        MitraBillingSale.unit_id,
+                        func.count().label('sale_count'),
+                        func.coalesce(func.sum(MitraBillingSale.amount_inr), 0).label('income_inr'),
+                        func.coalesce(func.sum(MitraBillingSale.balance_inr), 0).label('to_receive_inr'),
+                        func.coalesce(func.sum(MitraBillingSale.quantity), 0).label('units_sold'),
+                    )
+                    .where(*sale_filters)
+                    .group_by(MitraBillingSale.unit_id)
                 )
-                .where(*sale_filters)
-                .group_by(MitraBillingSale.unit_id)
-            )
-        ).all()
-        sale_map = {row.unit_id: row for row in sale_rows}
+            ).all()
+            sale_map = {row.unit_id: row for row in sale_rows}
 
-        exp_rows = (
-            await self.db.execute(
-                select(
-                    MitraExpense.unit_id,
-                    func.count().label('expense_count'),
-                    func.coalesce(func.sum(MitraExpense.amount_inr), 0).label('expenses_inr'),
-                    func.coalesce(func.sum(MitraExpense.balance_inr), 0).label('to_pay_inr'),
+            exp_rows = (
+                await self.db.execute(
+                    select(
+                        MitraExpense.unit_id,
+                        func.count().label('expense_count'),
+                        func.coalesce(func.sum(MitraExpense.amount_inr), 0).label('expenses_inr'),
+                        func.coalesce(func.sum(MitraExpense.balance_inr), 0).label('to_pay_inr'),
+                    )
+                    .where(*exp_filters)
+                    .group_by(MitraExpense.unit_id)
                 )
-                .where(*exp_filters)
-                .group_by(MitraExpense.unit_id)
-            )
-        ).all()
-        exp_map = {row.unit_id: row for row in exp_rows}
+            ).all()
+            exp_map = {row.unit_id: row for row in exp_rows}
 
         cards: list[dict] = []
-        for unit in units:
-            sale = sale_map.get(unit.id)
-            exp = exp_map.get(unit.id)
-            income = Decimal(str(sale.income_inr)) if sale else Decimal('0')
-            expenses = Decimal(str(exp.expenses_inr)) if exp else Decimal('0')
+        for farm in farms:
+            farm_units = units_by_farm.get(farm.id, [])
+            income = Decimal('0')
+            expenses = Decimal('0')
+            to_receive = Decimal('0')
+            to_pay = Decimal('0')
+            units_sold = Decimal('0')
+            sale_count = 0
+            expense_count = 0
+            for unit in farm_units:
+                sale = sale_map.get(unit.id)
+                exp = exp_map.get(unit.id)
+                if sale:
+                    income += Decimal(str(sale.income_inr))
+                    to_receive += Decimal(str(sale.to_receive_inr))
+                    units_sold += Decimal(str(sale.units_sold))
+                    sale_count += int(sale.sale_count)
+                if exp:
+                    expenses += Decimal(str(exp.expenses_inr))
+                    to_pay += Decimal(str(exp.to_pay_inr))
+                    expense_count += int(exp.expense_count)
+            primary = farm_units[0] if farm_units else None
             cards.append(
                 {
-                    'unit_id': unit.id,
-                    'unit_name': unit.name,
-                    'farm_type': unit.farm_type,
-                    'state': unit.state,
-                    'district': unit.district,
+                    'farm_id': farm.id,
+                    'farm_name': farm.name,
+                    'shed_count': len(farm_units),
+                    'primary_unit_id': primary.id if primary else None,
+                    'unit_id': primary.id if primary else None,
+                    'unit_name': farm.name,
+                    'farm_type': primary.farm_type if primary else None,
+                    'state': farm.state,
+                    'district': farm.district,
                     'income_inr': income,
                     'expenses_inr': expenses,
                     'profit_inr': income - expenses,
-                    'to_receive_inr': Decimal(str(sale.to_receive_inr)) if sale else Decimal('0'),
-                    'to_pay_inr': Decimal(str(exp.to_pay_inr)) if exp else Decimal('0'),
-                    'units_sold': Decimal(str(sale.units_sold)) if sale else Decimal('0'),
-                    'sale_count': int(sale.sale_count) if sale else 0,
-                    'expense_count': int(exp.expense_count) if exp else 0,
+                    'to_receive_inr': to_receive,
+                    'to_pay_inr': to_pay,
+                    'units_sold': units_sold,
+                    'sale_count': sale_count,
+                    'expense_count': expense_count,
+                }
+            )
+        return cards
+
+    async def owner_shed_flock_summaries(self, owner_user_id: uuid.UUID) -> list[dict]:
+        """Per-shed flock-book rollups for the owner dashboard sketch."""
+        farms = await self.list_farms(owner_user_id)
+        if not farms:
+            return []
+        farm_map = {f.id: f for f in farms}
+        units = await self.list_units(owner_user_id)
+        cards: list[dict] = []
+        today = date.today()
+        for unit in units:
+            farm = farm_map.get(unit.farm_id)
+            if farm is None:
+                continue
+            rows = (
+                await self.db.execute(
+                    select(MitraDailyRecord)
+                    .where(MitraDailyRecord.unit_id == unit.id)
+                    .order_by(MitraDailyRecord.record_date.asc())
+                )
+            ).scalars().all()
+            cum_mort = 0
+            eggs_total = 0
+            last_closing: int | None = None
+            last_age: int | None = None
+            for row in rows:
+                data = row.data or {}
+                mort = data.get('mortality')
+                if mort is not None:
+                    with contextlib.suppress(TypeError, ValueError):
+                        cum_mort += int(mort)
+                eggs = data.get('egg_numbers')
+                if eggs is not None:
+                    with contextlib.suppress(TypeError, ValueError):
+                        eggs_total += int(eggs)
+                closing = data.get('closing_birds')
+                if closing is not None:
+                    with contextlib.suppress(TypeError, ValueError):
+                        last_closing = int(closing)
+                age = data.get('age_days')
+                if age is not None:
+                    with contextlib.suppress(TypeError, ValueError):
+                        last_age = int(age)
+            chicks = unit.birds_placed
+            flock = int(chicks or 0) if last_closing is None else last_closing
+            age_days = last_age
+            if age_days is None and unit.hatch_date is not None:
+                age_days = max(0, (today - unit.hatch_date).days + 1)
+            place = ', '.join(
+                p for p in (farm.village_city, farm.district, farm.state) if p
+            ) or None
+            cards.append(
+                {
+                    'farm_id': farm.id,
+                    'farm_name': farm.name,
+                    'unit_id': unit.id,
+                    'shed_name': unit.name,
+                    'breed': unit.farm_type,
+                    'flock_size': flock,
+                    'cumulative_mortality': cum_mort,
+                    'current_age_days': age_days,
+                    'current_production': eggs_total,
+                    'hatch_date': unit.hatch_date,
+                    'chicks_received': chicks,
+                    'place': place,
+                    'record_days': len(rows),
                 }
             )
         return cards

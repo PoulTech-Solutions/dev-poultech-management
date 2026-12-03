@@ -245,23 +245,47 @@ class ProfitSummaryResponse(BaseModel):
 
 
 class MitraDashboardFarmCard(BaseModel):
-    """One farm row for the owner dashboard (rollups + identity)."""
+    """One farm row for the owner dashboard (identity + shed count + optional rollups)."""
 
     model_config = ConfigDict(extra='forbid')
 
-    unit_id: uuid.UUID
-    unit_name: str
-    farm_type: str
+    farm_id: uuid.UUID
+    farm_name: str
+    shed_count: int = 0
+    primary_unit_id: uuid.UUID | None = None
+    unit_id: uuid.UUID | None = None
+    unit_name: str | None = None
+    farm_type: str | None = None
     state: str | None = None
     district: str | None = None
-    income_inr: Decimal
-    expenses_inr: Decimal
-    profit_inr: Decimal
-    to_receive_inr: Decimal
-    to_pay_inr: Decimal
-    units_sold: Decimal
-    sale_count: int
-    expense_count: int
+    income_inr: Decimal = Decimal('0')
+    expenses_inr: Decimal = Decimal('0')
+    profit_inr: Decimal = Decimal('0')
+    to_receive_inr: Decimal = Decimal('0')
+    to_pay_inr: Decimal = Decimal('0')
+    units_sold: Decimal = Decimal('0')
+    sale_count: int = 0
+    expense_count: int = 0
+
+
+class MitraDashboardShedCard(BaseModel):
+    """Flock-book summary for one shed (client dashboard sketch)."""
+
+    model_config = ConfigDict(extra='forbid')
+
+    farm_id: uuid.UUID
+    farm_name: str
+    unit_id: uuid.UUID
+    shed_name: str
+    breed: str
+    flock_size: int
+    cumulative_mortality: int
+    current_age_days: int | None = None
+    current_production: int = 0
+    hatch_date: date | None = None
+    chicks_received: int | None = None
+    place: str | None = None
+    record_days: int = 0
 
 
 class MitraDashboardRecentSale(BaseModel):
@@ -307,5 +331,6 @@ class MitraDashboardResponse(BaseModel):
     to_date: date | None
     totals: MitraDashboardTotals
     farms: list[MitraDashboardFarmCard]
+    sheds: list[MitraDashboardShedCard] = []
     recent_sales: list[MitraDashboardRecentSale]
 

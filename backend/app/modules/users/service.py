@@ -134,7 +134,43 @@ class UsersService:
 
     # --------------------------------------------------------- email change
 
-    async def start_email_change(self, user: User, payload: EmailChangeStartRequest, auth_service) -> dict:
+    async def apply_email_change_now(
+        self,
+        user: User,
+        new_email: str,
+        auth_service,
+        request: Request,
+        current: CurrentUserData,
+    ) -> tuple[Issued, ProfileResponse]:
+        open_ids = [s.id for s in await self._repo.open_sessions(user.id)]
+        if current.session_id is not None and current.session_id not in open_ids:
+            open_ids.append(current.session_id)
+        try:
+            await self._repo.set_email(user, new_email)
+            # OTP is off: no code can ever prove the address, so treat it as verified.
+            await self._repo.mark_email_verified(user)
+            await self._auth.revoke_all_sessions(user.id, reason='email_change')
+            await self._db.commit()
+        except IntegrityError:
+            await self._db.rollback()
+            raise ConflictError('Email is already registered', code='email_taken') from None
+        for sid in open_ids:
+            await drop_session_cache(session_id=str(sid))
+        user = await self._reload(user.id)
+        issued = await auth_service._open_session(user, request, confirm=True, purpose='email_change')
+        profile = await self.read_self(user)
+        log.info('email_changed', user_id=str(user.id), destination=mask_email(new_email))
+        return issued, profile
+
+    async def start_email_change(
+        self,
+        user: User,
+        payload: EmailChangeStartRequest,
+        auth_service,
+        *,
+        request: Request,
+        current: CurrentUserData,
+    ) -> dict | tuple[Issued, ProfileResponse]:
         """Verify-then-apply: nothing is written until the new address returns a code."""
         _require_profile_editable(user)
         if payload.email == user.email:
@@ -145,15 +181,21 @@ class UsersService:
             raise UnauthorizedError('Password is incorrect', code='invalid_credentials')
         if await self._repo.email_taken(payload.email, exclude_user_id=user.id):
             raise ConflictError('Email is already registered', code='email_taken')
+        if not get_settings().otp_enabled:
+            return await self.apply_email_change_now(user, payload.email, auth_service, request, current)
         challenge = await auth_service.issue_email_change_challenge(user=user, new_email=payload.email)
         await self._db.commit()
         return auth_service.challenge_payload(challenge)
 
     async def email_change_started(
-        self, current: CurrentUserData, payload: EmailChangeStartRequest, auth_service
-    ) -> dict:
+        self,
+        current: CurrentUserData,
+        payload: EmailChangeStartRequest,
+        auth_service,
+        request: Request,
+    ) -> dict | tuple[Issued, ProfileResponse]:
         user = await self.require_user(current.user_id)
-        return await self.start_email_change(user, payload, auth_service)
+        return await self.start_email_change(user, payload, auth_service, request=request, current=current)
 
     async def confirm_email_change(
         self,
@@ -168,6 +210,10 @@ class UsersService:
         dropped, ``token_version`` bumps so leftover access JWTs fail on sight,
         then this device gets a brand-new refresh cookie + access token.
         """
+        if not get_settings().otp_enabled:
+            raise AuthError(
+                'otp_disabled', 'Email was updated when you submitted the new address.', status=400
+            )
         state = await auth_service.read_challenge(sid=payload.otp_session_id, purpose='email_change')
         user_id = uuid.UUID(state['u'])
         new_email = state.get('p')

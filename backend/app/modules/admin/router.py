@@ -66,12 +66,17 @@ async def list_internal_users(
     return await admin.list_users(user, limit=limit, offset=offset)
 
 
-@router.post('/users', status_code=202, dependencies=[Depends(limit('admin:write'))])
+@router.post('/users', response_model=None, dependencies=[Depends(limit('admin:write'))])
 async def start_internal_user(
     payload: AdminCreateUserRequest, user: AdminWriter, admin: AdminS
-) -> dict:
+) -> Response:
     """Send an OTP to the employee email. Account is created on /users/verify."""
-    return await admin.start_create(user, payload)
+    from fastapi.responses import JSONResponse
+
+    result = await admin.start_create(user, payload)
+    if isinstance(result, AdminUserItem):
+        return JSONResponse(content=result.model_dump(), status_code=201)
+    return JSONResponse(content=result, status_code=202)
 
 
 @router.post('/users/verify', status_code=201, dependencies=[Depends(limit('admin:write'))])

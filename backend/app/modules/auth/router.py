@@ -1,6 +1,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Request, Response
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -22,7 +23,7 @@ from app.modules.auth.schemas import (
     RestoreRequest,
     SignupRequest,
 )
-from app.modules.auth.service import AuthService
+from app.modules.auth.service import AuthService, Issued
 
 router = APIRouter()
 
@@ -37,10 +38,13 @@ async def get_auth_service(db: DbDep) -> AuthService:
 AuthS = Annotated[AuthService, Depends(get_auth_service)]
 
 
-@router.post('/signup', status_code=202, dependencies=[Depends(limit('auth:signup'))])
-async def signup(payload: SignupRequest, auth: AuthS) -> dict:
+@router.post('/signup', dependencies=[Depends(limit('auth:signup'))])
+async def signup(payload: SignupRequest, auth: AuthS) -> JSONResponse:
     """Send the signup OTP. User and profile rows are created only after verify-email."""
-    return auth.challenge_payload(await auth.signup(payload))
+    challenge = await auth.signup(payload)
+    if challenge is None:
+        return JSONResponse(auth.signup_complete_payload(), status_code=201)
+    return JSONResponse(auth.challenge_payload(challenge), status_code=202)
 
 
 @router.post('/verify-email', dependencies=[Depends(limit('auth:verify'))])
@@ -49,10 +53,13 @@ async def verify_email(payload: OtpVerifyRequest, auth: AuthS) -> MessageRespons
     return MessageResponse(message='Email confirmed. You can sign in now.')
 
 
-@router.post('/login', dependencies=[Depends(limit('auth:login'))])
-async def login(payload: LoginRequest, request: Request, auth: AuthS) -> dict:
+@router.post('/login', response_model=None, dependencies=[Depends(limit('auth:login'))])
+async def login(payload: LoginRequest, request: Request, auth: AuthS) -> Response:
     """Password first, then an emailed code. Same response shape as /signup."""
-    return auth.challenge_payload(await auth.login(payload, request))
+    outcome = await auth.login(payload, request)
+    if isinstance(outcome, Issued):
+        return auth.token_response(outcome)
+    return auth.challenge_payload(outcome)
 
 
 @router.post('/verify-otp', dependencies=[Depends(limit('auth:verify'))])
@@ -129,10 +136,12 @@ async def google_login(payload: GoogleLoginRequest, request: Request, auth: Auth
     return auth.token_response(issued, extra=meta)
 
 
-@router.post('/restore', dependencies=[Depends(limit('auth:restore'))])
-async def restore_request(payload: RestoreRequest, auth: AuthS) -> dict:
-    challenge = await auth.restore_request(payload.email)
-    return auth.challenge_payload(challenge) if challenge else auth.generic_challenge('restore')
+@router.post('/restore', response_model=None, dependencies=[Depends(limit('auth:restore'))])
+async def restore_request(payload: RestoreRequest, request: Request, auth: AuthS) -> Response:
+    outcome = await auth.restore_request(payload.email, request)
+    if isinstance(outcome, Issued):
+        return auth.token_response(outcome)
+    return auth.challenge_payload(outcome) if outcome else auth.generic_challenge('restore')
 
 
 @router.post('/restore/confirm', dependencies=[Depends(limit('auth:verify'))])

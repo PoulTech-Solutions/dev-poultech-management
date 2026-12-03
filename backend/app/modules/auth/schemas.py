@@ -184,14 +184,27 @@ class PasswordChangeRequest(_StrictModel, _PasswordMixin):
 class PasswordResetRequest(_StrictModel, _PasswordMixin):
     # The session id returned by /auth/forgot-password: it is what binds a code to
     # an account, so the request never has to re-send the email address.
-    otp_session_id: str = Field(min_length=16, max_length=64)
-    otp: str = Field(pattern=r'^[0-9]{6}$')
+    otp_session_id: str = Field(default='', max_length=64)
+    otp: str = Field(default='', max_length=6)
+    email: EmailStr | None = None
     confirm_password: str
+
+    @field_validator('email')
+    @classmethod
+    def _email(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return normalise_email(value)
 
     @model_validator(mode='after')
     def _match(self) -> PasswordResetRequest:
         if self.password != self.confirm_password:
             raise ValueError('New passwords do not match')
+        if self.otp_session_id:
+            if not re.fullmatch(r'^[0-9]{6}$', self.otp or ''):
+                raise ValueError('Enter a valid 6-digit code')
+        elif self.email is None:
+            raise ValueError('Provide the account email or the code from forgot-password')
         return self
 
 
