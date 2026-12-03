@@ -28,19 +28,45 @@ async def test_mitra_unit_crud_and_isolation(client: AsyncClient, seeded) -> Non
     create = await client.post('/api/v1/mitra/units', headers=bearer(tokens_a), json=_UNIT)
     assert create.status_code == 201, create.text
     unit_id = create.json()['id']
-    assert create.json()['name'] == _UNIT['name']
+    farm_id = create.json()['farm_id']
+    assert create.json()['name'] == 'Shed 1'
+
+    farms = await client.get('/api/v1/mitra/farms', headers=bearer(tokens_a))
+    assert farms.status_code == 200
+    assert farms.json()['total'] == 1
+    assert farms.json()['items'][0]['name'] == _UNIT['name']
+    assert farms.json()['items'][0]['id'] == farm_id
+    assert farms.json()['items'][0]['shed_count'] == 1
 
     listed = await client.get('/api/v1/mitra/units', headers=bearer(tokens_a))
     assert listed.status_code == 200
     assert listed.json()['total'] == 1
 
+    # Shed names are server-assigned — name is not an updatable field.
     patched = await client.patch(
         f'/api/v1/mitra/units/{unit_id}',
         headers=bearer(tokens_a),
         json={'name': 'Renamed Shed A'},
     )
-    assert patched.status_code == 200
-    assert patched.json()['name'] == 'Renamed Shed A'
+    assert patched.status_code == 422
+
+    birds = await client.patch(
+        f'/api/v1/mitra/units/{unit_id}',
+        headers=bearer(tokens_a),
+        json={'birds_placed': 500},
+    )
+    assert birds.status_code == 200
+    assert birds.json()['name'] == 'Shed 1'
+    assert birds.json()['birds_placed'] == 500
+
+    shed2 = await client.post(
+        f'/api/v1/mitra/farms/{farm_id}/sheds',
+        headers=bearer(tokens_a),
+        json={'farm_type': 'broiler', 'birds_placed': 200},
+    )
+    assert shed2.status_code == 201, shed2.text
+    assert shed2.json()['name'] == 'Shed 2'
+    assert shed2.json()['farm_id'] == farm_id
 
     tokens_b = await _login(client)
     foreign = await client.get(f'/api/v1/mitra/units/{unit_id}', headers=bearer(tokens_b))

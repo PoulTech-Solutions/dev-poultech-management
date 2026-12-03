@@ -23,6 +23,7 @@ from app.modules.mitra.billing_schemas import (
     MitraDashboardFarmCard,
     MitraDashboardRecentSale,
     MitraDashboardResponse,
+    MitraDashboardShedCard,
     MitraDashboardTotals,
     ProfitSummaryResponse,
 )
@@ -281,6 +282,8 @@ class MitraBillingMixin:
             owner_user_id, from_date=from_date, to_date=to_date
         )
         farms = [MitraDashboardFarmCard(**row) for row in farm_rows]
+        shed_rows = await self._repo.owner_shed_flock_summaries(owner_user_id)
+        sheds = [MitraDashboardShedCard(**row) for row in shed_rows]
         income = sum((f.income_inr for f in farms), Decimal('0'))
         expenses = sum((f.expenses_inr for f in farms), Decimal('0'))
         recent_rows = await self._repo.owner_recent_sales(
@@ -319,6 +322,7 @@ class MitraBillingMixin:
                 units_sold=sum((f.units_sold for f in farms), Decimal('0')),
             ),
             farms=farms,
+            sheds=sheds,
             recent_sales=recent_sales,
         )
 

@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError, ConflictError, NotFoundError
-from app.db.models.mitra import MitraDailyRecord, MitraFarmUnit, MitraHatcheryBatch
+from app.db.models.mitra import MitraDailyRecord, MitraFarm, MitraFarmUnit, MitraHatcheryBatch
 from app.modules.mitra.billing_service import MitraBillingMixin
 from app.modules.mitra.constants import (
     DAILY_RECORD_TYPES,
@@ -24,15 +24,20 @@ from app.modules.mitra.schemas import (
     DailyRecordListResponse,
     DailyRecordResponse,
     DailyRecordUpsertRequest,
+    FarmCreateRequest,
+    FarmListResponse,
+    FarmResponse,
     FarmUnitCreateRequest,
     FarmUnitListResponse,
     FarmUnitResponse,
     FarmUnitTrashItem,
     FarmUnitTrashListResponse,
     FarmUnitUpdateRequest,
+    FarmUpdateRequest,
     HatcheryBatchListResponse,
     HatcheryBatchResponse,
     HatcheryBatchUpsertRequest,
+    ShedCreateRequest,
 )
 
 log = structlog.get_logger()
@@ -48,6 +53,102 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
         self._db = db
         self._repo = MitraRepository(db)
 
+    def _farm_response(self, farm: MitraFarm, sheds: list[MitraFarmUnit]) -> FarmResponse:
+        shed_items = [FarmUnitResponse.model_validate(u) for u in sheds]
+        base = FarmResponse.model_validate(farm)
+        return base.model_copy(update={'sheds': shed_items, 'shed_count': len(shed_items)})
+
+    async def list_farms(self, owner_user_id: uuid.UUID) -> FarmListResponse:
+        farms = await self._repo.list_farms(owner_user_id)
+        items: list[FarmResponse] = []
+        for farm in farms:
+            sheds = await self._repo.list_units_for_farm(farm.id)
+            items.append(self._farm_response(farm, sheds))
+        return FarmListResponse(items=items, total=len(items), max_units=MAX_FARM_UNITS_PER_OWNER)
+
+    async def get_farm(self, owner_user_id: uuid.UUID, farm_id: uuid.UUID) -> FarmResponse:
+        farm = await self._require_farm(owner_user_id, farm_id)
+        sheds = await self._repo.list_units_for_farm(farm.id)
+        return self._farm_response(farm, sheds)
+
+    async def create_farm(self, owner_user_id: uuid.UUID, payload: FarmCreateRequest) -> FarmResponse:
+        unit = await self.create_unit(owner_user_id, payload)
+        farm = await self._require_farm(owner_user_id, unit.farm_id)
+        sheds = await self._repo.list_units_for_farm(farm.id)
+        return self._farm_response(farm, sheds)
+
+    async def update_farm(
+        self, owner_user_id: uuid.UUID, farm_id: uuid.UUID, payload: FarmUpdateRequest
+    ) -> FarmResponse:
+        farm = await self._require_farm(owner_user_id, farm_id)
+        data = payload.model_dump(exclude_unset=True)
+        if data:
+            for key, value in data.items():
+                setattr(farm, key, value)
+            await self._db.flush()
+            await self._db.commit()
+            await self._db.refresh(farm)
+            log.info(
+                'mitra_farm_updated',
+                user_id=str(owner_user_id),
+                farm_id=str(farm_id),
+                fields=sorted(data),
+            )
+        sheds = await self._repo.list_units_for_farm(farm.id)
+        return self._farm_response(farm, sheds)
+
+    async def delete_farm(self, owner_user_id: uuid.UUID, farm_id: uuid.UUID) -> None:
+        farm = await self._require_farm(owner_user_id, farm_id)
+        sheds = await self._repo.list_units_for_farm(farm.id)
+        for unit in sheds:
+            await self._repo.soft_delete_unit(unit)
+            await drop_export_cache(owner_user_id, unit.id)
+        await self._repo.soft_delete_farm(farm)
+        await self._db.commit()
+        log.info('mitra_farm_deleted', user_id=str(owner_user_id), farm_id=str(farm_id), sheds=len(sheds))
+
+    async def add_shed(
+        self, owner_user_id: uuid.UUID, farm_id: uuid.UUID, payload: ShedCreateRequest
+    ) -> FarmUnitResponse:
+        farm = await self._require_farm(owner_user_id, farm_id)
+        await self._repo.lock_owner_unit_cap(owner_user_id)
+        count = await self._repo.count_active_units(owner_user_id)
+        if count >= MAX_FARM_UNITS_PER_OWNER:
+            raise ConflictError(
+                f'You can register at most {MAX_FARM_UNITS_PER_OWNER} farms or sheds',
+                code='mitra_unit_cap',
+            )
+        shed_n = await self._repo.next_shed_number(farm.id)
+        unit = MitraFarmUnit(
+            owner_user_id=owner_user_id,
+            farm_id=farm.id,
+            name=f'Shed {shed_n}',
+            farm_type=payload.farm_type.value,
+            contact_phone=farm.contact_phone,
+            state=farm.state,
+            district=farm.district,
+            tehsil=farm.tehsil,
+            village_city=farm.village_city,
+            pincode=farm.pincode,
+            address_line1=farm.address_line1,
+            notes=payload.notes,
+            hatch_date=payload.hatch_date,
+            birds_placed=payload.birds_placed,
+            proprietor=payload.proprietor,
+        )
+        await self._repo.add_unit(unit)
+        await self._db.commit()
+        await self._db.refresh(unit)
+        log.info(
+            'mitra_shed_created',
+            user_id=str(owner_user_id),
+            farm_id=str(farm.id),
+            unit_id=str(unit.id),
+            name=unit.name,
+            farm_type=unit.farm_type,
+        )
+        return FarmUnitResponse.model_validate(unit)
+
     async def list_units(self, owner_user_id: uuid.UUID) -> FarmUnitListResponse:
         units = await self._repo.list_units(owner_user_id)
         return FarmUnitListResponse(
@@ -57,6 +158,7 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
         )
 
     async def create_unit(self, owner_user_id: uuid.UUID, payload: FarmUnitCreateRequest) -> FarmUnitResponse:
+        """Create a farm + Shed 1 (legacy POST /mitra/units)."""
         await self._repo.lock_owner_unit_cap(owner_user_id)
         count = await self._repo.count_active_units(owner_user_id)
         if count >= MAX_FARM_UNITS_PER_OWNER:
@@ -64,9 +166,23 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
                 f'You can register at most {MAX_FARM_UNITS_PER_OWNER} farms or sheds',
                 code='mitra_unit_cap',
             )
-        unit = MitraFarmUnit(
+        farm = MitraFarm(
             owner_user_id=owner_user_id,
             name=payload.name,
+            contact_phone=payload.contact_phone,
+            state=payload.state,
+            district=payload.district,
+            tehsil=payload.tehsil,
+            village_city=payload.village_city,
+            pincode=payload.pincode,
+            address_line1=payload.address_line1,
+            notes=payload.notes,
+        )
+        await self._repo.add_farm(farm)
+        unit = MitraFarmUnit(
+            owner_user_id=owner_user_id,
+            farm_id=farm.id,
+            name='Shed 1',
             farm_type=payload.farm_type.value,
             contact_phone=payload.contact_phone,
             state=payload.state,
@@ -86,6 +202,7 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
         log.info(
             'mitra_unit_created',
             user_id=str(owner_user_id),
+            farm_id=str(farm.id),
             unit_id=str(unit.id),
             farm_type=unit.farm_type,
         )
@@ -100,6 +217,7 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
     ) -> FarmUnitResponse:
         unit = await self._require_unit(owner_user_id, unit_id)
         data = payload.model_dump(exclude_unset=True)
+        data.pop('name', None)  # Shed names are server-assigned
         if not data:
             return FarmUnitResponse.model_validate(unit)
         for key, value in data.items():
@@ -158,6 +276,9 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
                 f'You can register at most {MAX_FARM_UNITS_PER_OWNER} farms or sheds',
                 code='mitra_unit_cap',
             )
+        farm_row = await self._repo.get_farm_row(owner_user_id, unit.farm_id)
+        if farm_row is not None and farm_row.deleted_at is not None:
+            farm_row.deleted_at = None
         await self._repo.restore_unit_row(unit)
         await self._db.commit()
         await self._db.refresh(unit)
@@ -370,6 +491,12 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
             raise NotFoundError('Batch not found', code='mitra_batch_not_found')
         await self._repo.delete_hatchery_batch(row)
         await self._db.commit()
+
+    async def _require_farm(self, owner_user_id: uuid.UUID, farm_id: uuid.UUID) -> MitraFarm:
+        farm = await self._repo.get_farm_for_owner(owner_user_id, farm_id)
+        if farm is None:
+            raise NotFoundError('Farm not found', code='mitra_farm_not_found')
+        return farm
 
     async def _require_unit(self, owner_user_id: uuid.UUID, unit_id: uuid.UUID) -> MitraFarmUnit:
         unit = await self._repo.get_unit_for_owner(owner_user_id, unit_id)
