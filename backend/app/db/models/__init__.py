@@ -5,6 +5,7 @@ from app.db.models.market import (
     MarketEggMonthSummary,
     MarketEggZone,
     MarketPoultryDaily,
+    MarketRawMaterialRate,
     MarketSyncRun,
 )
 from app.db.models.marketplace import (
@@ -42,6 +43,8 @@ from app.db.models.platform_billing import (
 from app.db.models.profile import UserProfile
 from app.db.models.roles import Permission, Role, role_permissions
 from app.db.models.sessions import UserSession
+from app.db.models.staff_task import StaffTask
+from app.db.models.staff_task_type import StaffTaskType
 from app.db.models.users import User
 
 __all__ = [
@@ -52,6 +55,7 @@ __all__ = [
     'MarketEggMonthSummary',
     'MarketEggZone',
     'MarketPoultryDaily',
+    'MarketRawMaterialRate',
     'MarketSyncRun',
     'MarketplaceCart',
     'MarketplaceCartItem',
@@ -81,6 +85,8 @@ __all__ = [
     'PlatformUserCheckoutDiscount',
     'PlatformWebhookEvent',
     'Role',
+    'StaffTask',
+    'StaffTaskType',
     'User',
     'UserProfile',
     'UserSession',

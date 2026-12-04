@@ -18,6 +18,7 @@ from app.db.models.mitra import (
     MitraHatcheryBatch,
     MitraUnitBillingSettings,
 )
+from app.db.models.profile import UserProfile
 from app.db.models.users import User
 
 _MITRA_UNIT_CAP_LOCK_NS = 'mitra_unit_cap'
@@ -694,16 +695,25 @@ class MitraRepository:
         """Per-farm rollups across every non-deleted Mitra unit (admin dashboard)."""
         unit_rows = (
             await self.db.execute(
-                select(MitraFarmUnit, User.email)
+                select(
+                    MitraFarmUnit,
+                    User.email,
+                    UserProfile.first_name,
+                    UserProfile.last_name,
+                    MitraFarm.id,
+                    MitraFarm.name,
+                )
                 .join(User, User.id == MitraFarmUnit.owner_user_id)
-                .where(MitraFarmUnit.deleted_at.is_(None))
-                .order_by(MitraFarmUnit.created_at.asc())
+                .outerjoin(UserProfile, UserProfile.user_id == User.id)
+                .join(MitraFarm, MitraFarm.id == MitraFarmUnit.farm_id)
+                .where(MitraFarmUnit.deleted_at.is_(None), MitraFarm.deleted_at.is_(None))
+                .order_by(MitraFarm.name.asc(), MitraFarmUnit.created_at.asc())
             )
         ).all()
         if not unit_rows:
             return []
 
-        unit_ids = [unit.id for unit, _email in unit_rows]
+        unit_ids = [unit.id for unit, _email, _first, _last, _farm_id, _farm_name in unit_rows]
         sale_filters = [MitraBillingSale.unit_id.in_(unit_ids)]
         exp_filters = [MitraExpense.unit_id.in_(unit_ids)]
         if from_date is not None:
@@ -743,13 +753,15 @@ class MitraRepository:
         exp_map = {row.unit_id: row for row in exp_rows}
 
         cards: list[dict] = []
-        for unit, owner_email in unit_rows:
+        for unit, owner_email, first_name, last_name, farm_id, farm_name in unit_rows:
             sale = sale_map.get(unit.id)
             exp = exp_map.get(unit.id)
             income = Decimal(str(sale.income_inr)) if sale else Decimal('0')
             expenses = Decimal(str(exp.expenses_inr)) if exp else Decimal('0')
             cards.append(
                 {
+                    'farm_id': farm_id,
+                    'farm_name': farm_name,
                     'unit_id': unit.id,
                     'unit_name': unit.name,
                     'farm_type': unit.farm_type,
@@ -757,6 +769,9 @@ class MitraRepository:
                     'district': unit.district,
                     'owner_user_id': unit.owner_user_id,
                     'owner_email': owner_email,
+                    'owner_name': ' '.join(
+                        part for part in (first_name or '', last_name or '') if part
+                    ).strip(),
                     'income_inr': income,
                     'expenses_inr': expenses,
                     'profit_inr': income - expenses,

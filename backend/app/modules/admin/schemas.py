@@ -96,10 +96,12 @@ class AdminDashboardSaleItem(BaseModel):
 
 
 class AdminDashboardFarmCard(BaseModel):
-    """One farm with owner identity, rollups, and nested sales."""
+    """One shed with parent farm, owner identity, rollups, and nested sales."""
 
     model_config = ConfigDict(extra='forbid')
 
+    farm_id: uuid.UUID
+    farm_name: str
     unit_id: uuid.UUID
     unit_name: str
     farm_type: str
@@ -107,6 +109,7 @@ class AdminDashboardFarmCard(BaseModel):
     district: str | None = None
     owner_user_id: uuid.UUID
     owner_email: str
+    owner_name: str = ''
     income_inr: Decimal
     expenses_inr: Decimal
     profit_inr: Decimal
@@ -122,6 +125,7 @@ class AdminDashboardTotals(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
     farm_count: int
+    shed_count: int
     owner_count: int
     sale_count: int
     expense_count: int
