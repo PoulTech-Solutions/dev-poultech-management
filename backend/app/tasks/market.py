@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+from collections.abc import Coroutine
+from typing import Any
 
 import structlog
 from celery import Task
@@ -9,6 +12,16 @@ from app.core.celery_app import celery_app
 from app.core.config import get_settings
 
 log = structlog.get_logger()
+
+
+def _run_async[T](coro: Coroutine[Any, Any, T]) -> T:
+    """Run async NECC sync from Celery (fork worker must not reuse pytest's loop)."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
 
 
 @celery_app.task(
@@ -37,7 +50,7 @@ def sync_necc_egg_rates(_self: Task, current_only: bool = False) -> dict:
             return await service.sync_recent_months()
 
     try:
-        rows = asyncio.run(_run())
+        rows = _run_async(_run())
         return {'status': 'ok', 'rows': rows}
     except Exception as exc:
         log.warning('necc_sync_task_failed', error=str(exc))

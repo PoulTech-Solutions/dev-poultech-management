@@ -17,7 +17,17 @@ from app.modules.mitra.constants import (
     FarmUnitType,
 )
 from app.modules.mitra.export_cache import drop_export_cache
+from app.modules.mitra.flock_setup import (
+    apply_normalized_flock_to_unit,
+    assert_daily_record_date_allowed,
+    normalize_layer_flock_setup,
+)
 from app.modules.mitra.gst_service import MitraGstMixin
+from app.modules.mitra.record_book import (
+    RECORD_BOOK_MAX_DAY_SPAN,
+    build_record_book,
+    compute_live_birds,
+)
 from app.modules.mitra.record_schemas import validate_daily_data, validate_hatchery_batch
 from app.modules.mitra.repository import MitraRepository
 from app.modules.mitra.schemas import (
@@ -27,6 +37,8 @@ from app.modules.mitra.schemas import (
     FarmCreateRequest,
     FarmListResponse,
     FarmResponse,
+    FarmTrashItem,
+    FarmTrashListResponse,
     FarmUnitCreateRequest,
     FarmUnitListResponse,
     FarmUnitResponse,
@@ -37,6 +49,7 @@ from app.modules.mitra.schemas import (
     HatcheryBatchListResponse,
     HatcheryBatchResponse,
     HatcheryBatchUpsertRequest,
+    RecordBookResponse,
     ShedCreateRequest,
 )
 
@@ -53,8 +66,19 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
         self._db = db
         self._repo = MitraRepository(db)
 
-    def _farm_response(self, farm: MitraFarm, sheds: list[MitraFarmUnit]) -> FarmResponse:
-        shed_items = [FarmUnitResponse.model_validate(u) for u in sheds]
+    def _farm_response(
+        self,
+        farm: MitraFarm,
+        sheds: list[MitraFarmUnit],
+        daily_by_unit: dict[uuid.UUID, list[MitraDailyRecord]] | None = None,
+    ) -> FarmResponse:
+        shed_items: list[FarmUnitResponse] = []
+        for unit in sheds:
+            base = FarmUnitResponse.model_validate(unit)
+            if daily_by_unit is not None:
+                live = compute_live_birds(unit, daily_by_unit.get(unit.id, []))
+                base = base.model_copy(update={'live_birds': live})
+            shed_items.append(base)
         base = FarmResponse.model_validate(farm)
         return base.model_copy(update={'sheds': shed_items, 'shed_count': len(shed_items)})
 
@@ -63,13 +87,15 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
         items: list[FarmResponse] = []
         for farm in farms:
             sheds = await self._repo.list_units_for_farm(farm.id)
-            items.append(self._farm_response(farm, sheds))
+            daily_by_unit = await self._repo.list_daily_records_for_units([s.id for s in sheds])
+            items.append(self._farm_response(farm, sheds, daily_by_unit))
         return FarmListResponse(items=items, total=len(items), max_units=MAX_FARM_UNITS_PER_OWNER)
 
     async def get_farm(self, owner_user_id: uuid.UUID, farm_id: uuid.UUID) -> FarmResponse:
         farm = await self._require_farm(owner_user_id, farm_id)
         sheds = await self._repo.list_units_for_farm(farm.id)
-        return self._farm_response(farm, sheds)
+        daily_by_unit = await self._repo.list_daily_records_for_units([s.id for s in sheds])
+        return self._farm_response(farm, sheds, daily_by_unit)
 
     async def create_farm(self, owner_user_id: uuid.UUID, payload: FarmCreateRequest) -> FarmResponse:
         unit = await self.create_unit(owner_user_id, payload)
@@ -99,17 +125,46 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
 
     async def delete_farm(self, owner_user_id: uuid.UUID, farm_id: uuid.UUID) -> None:
         farm = await self._require_farm(owner_user_id, farm_id)
-        sheds = await self._repo.list_units_for_farm(farm.id)
-        for unit in sheds:
-            await self._repo.soft_delete_unit(unit)
-            await drop_export_cache(owner_user_id, unit.id)
+        shed_rows = await self._repo.count_units_for_farm(farm.id, include_trashed=True)
+        if shed_rows > 0:
+            raise ConflictError(
+                'Trash or permanently remove every shed on this farm before deleting the farm',
+                code='mitra_farm_has_sheds',
+            )
         await self._repo.soft_delete_farm(farm)
         await self._db.commit()
-        log.info('mitra_farm_deleted', user_id=str(owner_user_id), farm_id=str(farm_id), sheds=len(sheds))
+        log.info('mitra_farm_deleted', user_id=str(owner_user_id), farm_id=str(farm_id))
+
+    def _require_layer_rollout(self, farm_type: FarmUnitType) -> None:
+        if farm_type in (FarmUnitType.LAYER, FarmUnitType.HATCHERY):
+            return
+        raise ConflictError(
+            'Only layer farms and sheds can be registered right now',
+            code='mitra_farm_type_not_enabled',
+        )
+
+    def _layer_flock_from_shed_payload(self, payload: ShedCreateRequest):
+        return normalize_layer_flock_setup(
+            birds_placed=payload.birds_placed,
+            hatch_date=payload.hatch_date,
+            grower_purchase_date=payload.grower_purchase_date,
+            pullet_purchase_date=payload.pullet_purchase_date,
+            hen_housed_date=payload.hen_housed_date,
+        )
+
+    def _layer_flock_from_farm_payload(self, payload: FarmUnitCreateRequest):
+        return normalize_layer_flock_setup(
+            birds_placed=payload.birds_placed,
+            hatch_date=payload.hatch_date,
+            grower_purchase_date=payload.grower_purchase_date,
+            pullet_purchase_date=payload.pullet_purchase_date,
+            hen_housed_date=payload.hen_housed_date,
+        )
 
     async def add_shed(
         self, owner_user_id: uuid.UUID, farm_id: uuid.UUID, payload: ShedCreateRequest
     ) -> FarmUnitResponse:
+        self._require_layer_rollout(payload.farm_type)
         farm = await self._require_farm(owner_user_id, farm_id)
         await self._repo.lock_owner_unit_cap(owner_user_id)
         count = await self._repo.count_active_units(owner_user_id)
@@ -132,10 +187,13 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
             pincode=farm.pincode,
             address_line1=farm.address_line1,
             notes=payload.notes,
-            hatch_date=payload.hatch_date,
-            birds_placed=payload.birds_placed,
             proprietor=payload.proprietor,
         )
+        if payload.farm_type is FarmUnitType.LAYER:
+            apply_normalized_flock_to_unit(unit, self._layer_flock_from_shed_payload(payload))
+        else:
+            unit.hatch_date = payload.hatch_date
+            unit.birds_placed = payload.birds_placed
         await self._repo.add_unit(unit)
         await self._db.commit()
         await self._db.refresh(unit)
@@ -159,6 +217,7 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
 
     async def create_unit(self, owner_user_id: uuid.UUID, payload: FarmUnitCreateRequest) -> FarmUnitResponse:
         """Create a farm + Shed 1 (legacy POST /mitra/units)."""
+        self._require_layer_rollout(payload.farm_type)
         await self._repo.lock_owner_unit_cap(owner_user_id)
         count = await self._repo.count_active_units(owner_user_id)
         if count >= MAX_FARM_UNITS_PER_OWNER:
@@ -192,10 +251,13 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
             pincode=payload.pincode,
             address_line1=payload.address_line1,
             notes=payload.notes,
-            hatch_date=payload.hatch_date,
-            birds_placed=payload.birds_placed,
             proprietor=payload.proprietor,
         )
+        if payload.farm_type is FarmUnitType.LAYER:
+            apply_normalized_flock_to_unit(unit, self._layer_flock_from_farm_payload(payload))
+        else:
+            unit.hatch_date = payload.hatch_date
+            unit.birds_placed = payload.birds_placed
         await self._repo.add_unit(unit)
         await self._db.commit()
         await self._db.refresh(unit)
@@ -222,11 +284,58 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
             return FarmUnitResponse.model_validate(unit)
         for key, value in data.items():
             setattr(unit, key, value)
+        transport = int(unit.transport_mortality or 0)
+        if 'chicks_received' in data or 'transport_mortality' in data:
+            if unit.chicks_received is not None:
+                unit.birds_placed = max(0, int(unit.chicks_received) - transport)
+        elif 'birds_placed' in data and unit.birds_placed is not None:
+            unit.chicks_received = int(unit.birds_placed) + transport
         await self._db.flush()
         await self._db.commit()
         await self._db.refresh(unit)
         log.info('mitra_unit_updated', user_id=str(owner_user_id), unit_id=str(unit_id), fields=sorted(data))
-        return FarmUnitResponse.model_validate(unit)
+        daily = await self._repo.list_all_daily_records_for_unit(unit.id)
+        base = FarmUnitResponse.model_validate(unit)
+        return base.model_copy(update={'live_birds': compute_live_birds(unit, daily)})
+
+    async def get_record_book(
+        self,
+        owner_user_id: uuid.UUID,
+        unit_id: uuid.UUID,
+        *,
+        farm_id: uuid.UUID | None = None,
+        include_days: bool = True,
+        include_weeks: bool = True,
+        day_from: int = 1,
+        day_to: int = 714,
+    ) -> RecordBookResponse:
+        unit = await self._require_unit(owner_user_id, unit_id)
+        if farm_id is not None and unit.farm_id != farm_id:
+            raise NotFoundError('Farm not found', code='mitra_farm_not_found')
+        farm = await self._require_farm(owner_user_id, unit.farm_id)
+        if include_days:
+            if day_from < 1 or day_to > 714:
+                raise AppError('Day range must stay within the 714-day cycle', code='mitra_record_book_range')
+            if day_from > day_to:
+                raise AppError('day_from must not be after day_to', code='mitra_record_book_range')
+            span = day_to - day_from + 1
+            if span > RECORD_BOOK_MAX_DAY_SPAN:
+                raise AppError(
+                    f'At most {RECORD_BOOK_MAX_DAY_SPAN} days per request — paginate by week or day range',
+                    code='mitra_record_book_range',
+                )
+        daily = await self._repo.list_all_daily_records_for_unit(unit.id)
+        payload = build_record_book(
+            farm_id=farm.id,
+            farm_name=farm.name,
+            unit=unit,
+            daily_rows=daily,
+            include_days=include_days,
+            include_weeks=include_weeks,
+            day_from=day_from,
+            day_to=day_to,
+        )
+        return RecordBookResponse.model_validate(payload)
 
     async def delete_unit(self, owner_user_id: uuid.UUID, unit_id: uuid.UUID) -> None:
         unit = await self._require_unit(owner_user_id, unit_id)
@@ -246,14 +355,80 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
                 deleted = deleted.replace(tzinfo=UTC)
             restore_until = deleted + timedelta(days=MITRA_UNIT_RESTORE_DAYS)
             base = FarmUnitResponse.model_validate(unit)
+            farm_row = await self._repo.get_farm_row(owner_user_id, unit.farm_id)
+            farm_name = farm_row.name if farm_row is not None else None
             items.append(
                 FarmUnitTrashItem(
                     **base.model_dump(),
+                    farm_name=farm_name,
                     deleted_at=deleted,
                     restore_until=restore_until,
                 )
             )
         return FarmUnitTrashListResponse(items=items, restore_days=MITRA_UNIT_RESTORE_DAYS)
+
+    async def list_trashed_farms(self, owner_user_id: uuid.UUID) -> FarmTrashListResponse:
+        cutoff = datetime.now(UTC) - timedelta(days=MITRA_UNIT_RESTORE_DAYS)
+        rows = await self._repo.list_trashed_farms(owner_user_id, not_older_than=cutoff)
+        items: list[FarmTrashItem] = []
+        for farm in rows:
+            deleted = farm.deleted_at
+            assert deleted is not None
+            if deleted.tzinfo is None:
+                deleted = deleted.replace(tzinfo=UTC)
+            restore_until = deleted + timedelta(days=MITRA_UNIT_RESTORE_DAYS)
+            items.append(
+                FarmTrashItem(
+                    id=farm.id,
+                    name=farm.name,
+                    state=farm.state,
+                    district=farm.district,
+                    village_city=farm.village_city,
+                    deleted_at=deleted,
+                    restore_until=restore_until,
+                )
+            )
+        return FarmTrashListResponse(items=items, restore_days=MITRA_UNIT_RESTORE_DAYS)
+
+    async def restore_farm(self, owner_user_id: uuid.UUID, farm_id: uuid.UUID) -> FarmResponse:
+        farm = await self._repo.get_trashed_farm(owner_user_id, farm_id)
+        if farm is None:
+            raise NotFoundError('Farm not found', code='mitra_farm_not_found')
+        deleted = farm.deleted_at
+        assert deleted is not None
+        if deleted.tzinfo is None:
+            deleted = deleted.replace(tzinfo=UTC)
+        restore_until = deleted + timedelta(days=MITRA_UNIT_RESTORE_DAYS)
+        if datetime.now(UTC) > restore_until:
+            raise ConflictError(
+                f'Restore window ended ({MITRA_UNIT_RESTORE_DAYS} days after removal)',
+                code='mitra_restore_expired',
+            )
+        shed_rows = await self._repo.count_units_for_farm(farm.id, include_trashed=True)
+        if shed_rows > 0:
+            raise ConflictError(
+                'Remove trashed sheds before restoring this farm profile',
+                code='mitra_farm_has_sheds',
+            )
+        await self._repo.restore_farm_row(farm)
+        await self._db.commit()
+        await self._db.refresh(farm)
+        log.info('mitra_farm_restored', user_id=str(owner_user_id), farm_id=str(farm_id))
+        return self._farm_response(farm, [])
+
+    async def purge_farm(self, owner_user_id: uuid.UUID, farm_id: uuid.UUID) -> None:
+        farm = await self._repo.get_trashed_farm(owner_user_id, farm_id)
+        if farm is None:
+            raise NotFoundError('Farm not found', code='mitra_farm_not_found')
+        shed_rows = await self._repo.count_units_for_farm(farm.id, include_trashed=True)
+        if shed_rows > 0:
+            raise ConflictError(
+                'Permanently delete every shed before deleting the farm',
+                code='mitra_farm_has_sheds',
+            )
+        await self._repo.hard_delete_farm(farm)
+        await self._db.commit()
+        log.info('mitra_farm_purged', user_id=str(owner_user_id), farm_id=str(farm_id))
 
     async def restore_unit(self, owner_user_id: uuid.UUID, unit_id: uuid.UUID) -> FarmUnitResponse:
         unit = await self._repo.get_trashed_unit(owner_user_id, unit_id)
@@ -329,6 +504,7 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
             raise _record_validation_error(exc) from None
         except ValueError as exc:
             raise AppError(str(exc), code='mitra_wrong_record_kind') from None
+        assert_daily_record_date_allowed(unit, payload.record_date)
         existing = await self._repo.get_daily_by_date(unit.id, payload.record_date)
         if existing is None:
             row = MitraDailyRecord(unit_id=unit.id, record_date=payload.record_date, data=clean)
@@ -366,6 +542,7 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
             raise _record_validation_error(exc) from None
         except ValueError as exc:
             raise AppError(str(exc), code='mitra_wrong_record_kind') from None
+        assert_daily_record_date_allowed(unit, payload.record_date)
         if payload.record_date != row.record_date:
             clash = await self._repo.get_daily_by_date(unit.id, payload.record_date)
             if clash is not None and clash.id != row.id:

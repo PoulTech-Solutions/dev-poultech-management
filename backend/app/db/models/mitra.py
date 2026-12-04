@@ -83,6 +83,12 @@ class MitraFarmUnit(Base, UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin):
     address_line1: Mapped[str | None] = mapped_column(String(255))
     notes: Mapped[str | None] = mapped_column(Text())
     hatch_date: Mapped[date | None] = mapped_column(Date())
+    grower_purchase_date: Mapped[date | None] = mapped_column(Date())
+    pullet_purchase_date: Mapped[date | None] = mapped_column(Date())
+    hen_housed_date: Mapped[date | None] = mapped_column(Date())
+    flock_entry_anchor: Mapped[str | None] = mapped_column(String(8))
+    chicks_received: Mapped[int | None] = mapped_column()
+    transport_mortality: Mapped[int] = mapped_column(default=0, server_default='0')
     birds_placed: Mapped[int | None] = mapped_column()
     proprietor: Mapped[str | None] = mapped_column(String(200))
 
@@ -101,6 +107,11 @@ class MitraFarmUnit(Base, UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin):
         ),
         CheckConstraint("contact_phone ~ '^[+]91[6-9][0-9]{9}$'", name='ck_mitra_farm_units_phone'),
         CheckConstraint("pincode IS NULL OR pincode ~ '^[1-9][0-9]{5}$'", name='ck_mitra_farm_units_pincode'),
+        CheckConstraint('transport_mortality >= 0', name='ck_mitra_farm_units_transport_mort'),
+        CheckConstraint(
+            "flock_entry_anchor IS NULL OR flock_entry_anchor IN ('hatch','gpd','ppd','hhd')",
+            name='ck_mitra_farm_units_flock_anchor',
+        ),
         Index(
             'ix_mitra_farm_units_owner_active',
             'owner_user_id',

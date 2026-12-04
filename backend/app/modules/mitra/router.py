@@ -38,6 +38,7 @@ from app.modules.mitra.schemas import (
     FarmCreateRequest,
     FarmListResponse,
     FarmResponse,
+    FarmTrashListResponse,
     FarmTypeListResponse,
     FarmTypeOption,
     FarmUnitCreateRequest,
@@ -49,6 +50,7 @@ from app.modules.mitra.schemas import (
     HatcheryBatchListResponse,
     HatcheryBatchResponse,
     HatcheryBatchUpsertRequest,
+    RecordBookResponse,
     ShedCreateRequest,
 )
 from app.modules.mitra.service import MitraService
@@ -108,6 +110,11 @@ async def create_farm(payload: FarmCreateRequest, user: MitraWriter, mitra: Mitr
     return await mitra.create_farm(user.user_id, payload)
 
 
+@router.get('/farms/trash', dependencies=MitraReadLimit)
+async def list_trashed_farms(user: MitraReader, mitra: MitraS) -> FarmTrashListResponse:
+    return await mitra.list_trashed_farms(user.user_id)
+
+
 @router.get('/farms/{farm_id}', dependencies=MitraReadLimit)
 async def get_farm(farm_id: uuid.UUID, user: MitraReader, mitra: MitraS) -> FarmResponse:
     return await mitra.get_farm(user.user_id, farm_id)
@@ -122,7 +129,20 @@ async def update_farm(
 
 @router.delete('/farms/{farm_id}', status_code=204, dependencies=MitraDeleteLimit)
 async def delete_farm(farm_id: uuid.UUID, user: MitraDeleter, mitra: MitraS) -> Response:
+    """Soft-delete farm profile only when it has no sheds (active or trashed)."""
     await mitra.delete_farm(user.user_id, farm_id)
+    return Response(status_code=204)
+
+
+@router.post('/farms/{farm_id}/restore', dependencies=MitraWriteLimit)
+async def restore_farm(farm_id: uuid.UUID, user: MitraWriter, mitra: MitraS) -> FarmResponse:
+    return await mitra.restore_farm(user.user_id, farm_id)
+
+
+@router.delete('/farms/{farm_id}/purge', status_code=204, dependencies=MitraDeleteLimit)
+async def purge_farm(farm_id: uuid.UUID, user: MitraDeleter, mitra: MitraS) -> Response:
+    """Hard-delete a soft-removed empty farm (no sheds)."""
+    await mitra.purge_farm(user.user_id, farm_id)
     return Response(status_code=204)
 
 
@@ -181,6 +201,49 @@ async def purge_farm_unit(unit_id: uuid.UUID, user: MitraDeleter, mitra: MitraS)
     """Hard-delete a soft-removed unit and all related records (owner, irreversible)."""
     await mitra.purge_unit(user.user_id, unit_id)
     return Response(status_code=204)
+
+
+@router.get('/farms/{farm_id}/units/{unit_id}/record-book', dependencies=MitraReadLimit)
+async def get_farm_shed_record_book(
+    farm_id: uuid.UUID,
+    unit_id: uuid.UUID,
+    user: MitraReader,
+    mitra: MitraS,
+    include_days: bool = Query(default=True),
+    include_weeks: bool = Query(default=True),
+    day_from: int = Query(default=1, ge=1, le=714),
+    day_to: int = Query(default=7, ge=1, le=714),
+) -> RecordBookResponse:
+    """Layer record book for one shed (paginate days; week footers optional)."""
+    return await mitra.get_record_book(
+        user.user_id,
+        unit_id,
+        farm_id=farm_id,
+        include_days=include_days,
+        include_weeks=include_weeks,
+        day_from=day_from,
+        day_to=day_to,
+    )
+
+
+@router.get('/units/{unit_id}/record-book', dependencies=MitraReadLimit)
+async def get_shed_record_book(
+    unit_id: uuid.UUID,
+    user: MitraReader,
+    mitra: MitraS,
+    include_days: bool = Query(default=True),
+    include_weeks: bool = Query(default=True),
+    day_from: int = Query(default=1, ge=1, le=714),
+    day_to: int = Query(default=7, ge=1, le=714),
+) -> RecordBookResponse:
+    return await mitra.get_record_book(
+        user.user_id,
+        unit_id,
+        include_days=include_days,
+        include_weeks=include_weeks,
+        day_from=day_from,
+        day_to=day_to,
+    )
 
 
 @router.get('/units/{unit_id}/daily-records', dependencies=MitraReadLimit)

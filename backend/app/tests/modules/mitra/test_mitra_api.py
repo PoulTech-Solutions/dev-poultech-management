@@ -4,16 +4,9 @@ from httpx import AsyncClient
 
 from app.modules.mitra.constants import MAX_FARM_UNITS_PER_OWNER
 from app.tests.conftest import bearer, register_and_verify
+from app.tests.modules.mitra.payloads import LAYER_UNIT_CREATE
 
-_UNIT = {
-    'name': 'Shwet Kamal Layer',
-    'farm_type': 'layer',
-    'contact_phone': '9876501234',
-    'state': 'Maharashtra',
-    'district': 'Pune',
-    'village_city': 'Shivajinagar',
-    'pincode': '411001',
-}
+_UNIT = LAYER_UNIT_CREATE
 
 
 async def _login(client: AsyncClient) -> dict:
@@ -62,7 +55,11 @@ async def test_mitra_unit_crud_and_isolation(client: AsyncClient, seeded) -> Non
     shed2 = await client.post(
         f'/api/v1/mitra/farms/{farm_id}/sheds',
         headers=bearer(tokens_a),
-        json={'farm_type': 'broiler', 'birds_placed': 200},
+        json={
+            'farm_type': 'layer',
+            'birds_placed': 200,
+            'hatch_date': '2026-02-01',
+        },
     )
     assert shed2.status_code == 201, shed2.text
     assert shed2.json()['name'] == 'Shed 2'
@@ -132,6 +129,119 @@ async def test_mitra_unit_cap(client: AsyncClient, seeded) -> None:
     )
     assert blocked.status_code == 409
     assert blocked.json()['error']['code'] == 'mitra_unit_cap'
+
+
+async def test_mitra_farm_delete_requires_no_sheds(client: AsyncClient, seeded) -> None:
+    tokens = await _login(client)
+    unit = await client.post('/api/v1/mitra/units', headers=bearer(tokens), json=_UNIT)
+    assert unit.status_code == 201, unit.text
+    farm_id = unit.json()['farm_id']
+    blocked = await client.delete(f'/api/v1/mitra/farms/{farm_id}', headers=bearer(tokens))
+    assert blocked.status_code == 409
+    assert blocked.json()['error']['code'] == 'mitra_farm_has_sheds'
+    unit_id = unit.json()['id']
+    shed_delete = await client.delete(f'/api/v1/mitra/units/{unit_id}', headers=bearer(tokens))
+    assert shed_delete.status_code == 204
+    blocked_with_trashed = await client.delete(f'/api/v1/mitra/farms/{farm_id}', headers=bearer(tokens))
+    assert blocked_with_trashed.status_code == 409
+    purge = await client.delete(f'/api/v1/mitra/units/{unit_id}/purge', headers=bearer(tokens))
+    assert purge.status_code == 204
+    farm_delete = await client.delete(f'/api/v1/mitra/farms/{farm_id}', headers=bearer(tokens))
+    assert farm_delete.status_code == 204
+    trash = await client.get('/api/v1/mitra/farms/trash', headers=bearer(tokens))
+    assert trash.status_code == 200
+    assert any(row['id'] == farm_id for row in trash.json()['items'])
+
+
+async def test_mitra_record_book_pagination_and_isolation(client: AsyncClient, seeded) -> None:
+    tokens_a = await _login(client)
+    unit = await client.post(
+        '/api/v1/mitra/units',
+        headers=bearer(tokens_a),
+        json={**_UNIT, 'hatch_date': '2026-06-01', 'birds_placed': 4000},
+    )
+    assert unit.status_code == 201, unit.text
+    unit_id = unit.json()['id']
+    farm_id = unit.json()['farm_id']
+    setup = await client.patch(
+        f'/api/v1/mitra/units/{unit_id}',
+        headers=bearer(tokens_a),
+        json={'chicks_received': 4000, 'transport_mortality': 0, 'birds_placed': 4000},
+    )
+    assert setup.status_code == 200, setup.text
+
+    page = await client.get(
+        f'/api/v1/mitra/farms/{farm_id}/units/{unit_id}/record-book',
+        headers=bearer(tokens_a),
+        params={'include_days': True, 'include_weeks': True, 'day_from': 1, 'day_to': 7},
+    )
+    assert page.status_code == 200, page.text
+    body = page.json()
+    assert body['farm_id'] == farm_id
+    assert body['unit_id'] == unit_id
+    assert body['shed_name'] == 'Shed 1'
+    assert len(body['days']) == 7
+    assert body['slice_day_from'] == 1
+    assert len(body['weeks']) == 102
+
+    summary = await client.get(
+        f'/api/v1/mitra/units/{unit_id}/record-book',
+        headers=bearer(tokens_a),
+        params={'include_days': False, 'include_weeks': True, 'day_from': 1, 'day_to': 7},
+    )
+    assert summary.status_code == 200
+    assert summary.json()['days'] == []
+    assert len(summary.json()['weeks']) == 102
+
+    too_wide = await client.get(
+        f'/api/v1/mitra/units/{unit_id}/record-book',
+        headers=bearer(tokens_a),
+        params={'day_from': 1, 'day_to': 100},
+    )
+    assert too_wide.status_code == 400
+    assert too_wide.json()['error']['code'] == 'mitra_record_book_range'
+
+    wrong_farm = await client.get(
+        f'/api/v1/mitra/farms/{unit_id}/units/{farm_id}/record-book',
+        headers=bearer(tokens_a),
+    )
+    assert wrong_farm.status_code == 404
+
+    tokens_b = await _login(client)
+    foreign = await client.get(
+        f'/api/v1/mitra/units/{unit_id}/record-book',
+        headers=bearer(tokens_b),
+        params={'include_days': False, 'include_weeks': True},
+    )
+    assert foreign.status_code == 404
+
+
+async def test_mitra_layer_flock_gpd_record_book_starts_week_13(client: AsyncClient, seeded) -> None:
+    tokens = await _login(client)
+    gpd = '2026-03-26'
+    create = await client.post(
+        '/api/v1/mitra/units',
+        headers=bearer(tokens),
+        json={**_UNIT, 'hatch_date': None, 'grower_purchase_date': gpd, 'birds_placed': 3000},
+    )
+    assert create.status_code == 201, create.text
+    body = create.json()
+    assert body['flock_entry_anchor'] == 'gpd'
+    assert body['grower_purchase_date'] == gpd
+    assert body['hatch_date'] == '2026-01-01'
+    assert body['record_book_start_age_day'] == 85
+    unit_id = body['id']
+    farm_id = body['farm_id']
+    book = await client.get(
+        f'/api/v1/mitra/farms/{farm_id}/units/{unit_id}/record-book',
+        headers=bearer(tokens),
+        params={'include_days': True, 'include_weeks': False, 'day_from': 85, 'day_to': 91},
+    )
+    assert book.status_code == 200, book.text
+    days = book.json()['days']
+    assert len(days) == 7
+    assert days[0]['age_days'] == 85
+    assert days[0]['week_no'] == 13
 
 
 async def test_mitra_requires_auth(client: AsyncClient, seeded) -> None:

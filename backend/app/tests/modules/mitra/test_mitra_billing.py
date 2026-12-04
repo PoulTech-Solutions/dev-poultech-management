@@ -5,14 +5,9 @@ from decimal import Decimal
 from httpx import AsyncClient
 
 from app.tests.conftest import bearer, register_and_verify
+from app.tests.modules.mitra.payloads import LAYER_UNIT_CREATE
 
-_UNIT = {
-    'name': 'Billing Shed',
-    'farm_type': 'broiler',
-    'contact_phone': '9876504321',
-    'state': 'Maharashtra',
-    'district': 'Pune',
-}
+_UNIT = {**LAYER_UNIT_CREATE, 'name': 'Billing Shed', 'contact_phone': '9876504321'}
 
 
 async def _login(client: AsyncClient) -> dict:
@@ -111,7 +106,12 @@ async def test_owner_dashboard_all_farms_and_sales(client: AsyncClient, seeded) 
     unit_b = await client.post(
         '/api/v1/mitra/units',
         headers=headers,
-        json={**_UNIT, 'name': 'Layer House', 'farm_type': 'layer', 'contact_phone': '9876504322'},
+        json={
+            **_UNIT,
+            'name': 'Layer House',
+            'contact_phone': '9876504322',
+            'hatch_date': '2026-03-01',
+        },
     )
     assert unit_b.status_code == 201
     id_b = unit_b.json()['id']

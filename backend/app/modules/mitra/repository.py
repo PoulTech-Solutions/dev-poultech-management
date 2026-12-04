@@ -85,6 +85,41 @@ class MitraRepository:
         )
         return list((await self.db.execute(stmt)).scalars().all())
 
+    async def count_units_for_farm(self, farm_id: uuid.UUID, *, include_trashed: bool = False) -> int:
+        filters = [MitraFarmUnit.farm_id == farm_id]
+        if not include_trashed:
+            filters.append(MitraFarmUnit.deleted_at.is_(None))
+        stmt = select(func.count()).select_from(MitraFarmUnit).where(*filters)
+        return int((await self.db.execute(stmt)).scalar_one())
+
+    async def list_trashed_farms(
+        self, owner_user_id: uuid.UUID, *, not_older_than
+    ) -> list[MitraFarm]:
+        stmt = (
+            select(MitraFarm)
+            .where(
+                MitraFarm.owner_user_id == owner_user_id,
+                MitraFarm.deleted_at.is_not(None),
+                MitraFarm.deleted_at >= not_older_than,
+            )
+            .order_by(MitraFarm.deleted_at.desc())
+        )
+        return list((await self.db.execute(stmt)).scalars().all())
+
+    async def get_trashed_farm(self, owner_user_id: uuid.UUID, farm_id: uuid.UUID) -> MitraFarm | None:
+        stmt = select(MitraFarm).where(
+            MitraFarm.id == farm_id,
+            MitraFarm.owner_user_id == owner_user_id,
+            MitraFarm.deleted_at.is_not(None),
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def restore_farm_row(self, farm: MitraFarm) -> None:
+        farm.deleted_at = None
+
+    async def hard_delete_farm(self, farm: MitraFarm) -> None:
+        await self.db.delete(farm)
+
     async def next_shed_number(self, farm_id: uuid.UUID) -> int:
         """Next Shed N index based on max existing Shed N among active+trashed units."""
         stmt = select(MitraFarmUnit.name).where(MitraFarmUnit.farm_id == farm_id)
@@ -176,6 +211,31 @@ class MitraRepository:
         )
         rows = list((await self.db.execute(stmt)).scalars().all())
         return rows, total
+
+    async def list_all_daily_records_for_unit(self, unit_id: uuid.UUID) -> list[MitraDailyRecord]:
+        stmt = (
+            select(MitraDailyRecord)
+            .where(MitraDailyRecord.unit_id == unit_id)
+            .order_by(MitraDailyRecord.record_date.asc())
+            .limit(800)
+        )
+        return list((await self.db.execute(stmt)).scalars().all())
+
+    async def list_daily_records_for_units(
+        self, unit_ids: list[uuid.UUID]
+    ) -> dict[uuid.UUID, list[MitraDailyRecord]]:
+        if not unit_ids:
+            return {}
+        stmt = (
+            select(MitraDailyRecord)
+            .where(MitraDailyRecord.unit_id.in_(unit_ids))
+            .order_by(MitraDailyRecord.unit_id, MitraDailyRecord.record_date.asc())
+        )
+        rows = list((await self.db.execute(stmt)).scalars().all())
+        out: dict[uuid.UUID, list[MitraDailyRecord]] = {uid: [] for uid in unit_ids}
+        for row in rows:
+            out.setdefault(row.unit_id, []).append(row)
+        return out
 
     async def get_daily_record(self, unit_id: uuid.UUID, record_id: uuid.UUID) -> MitraDailyRecord | None:
         stmt = select(MitraDailyRecord).where(
