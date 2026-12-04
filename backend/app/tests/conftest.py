@@ -37,6 +37,7 @@ TEST_PHONE = '9876543210'
 _TABLES = (
     'geo_offices',
     'geo_pincodes',
+    'market_raw_material_rates',
     'market_poultry_daily',
     'market_egg_daily',
     'market_egg_month_summaries',

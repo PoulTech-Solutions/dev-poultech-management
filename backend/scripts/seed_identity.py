@@ -46,7 +46,7 @@ PERMISSIONS: dict[str, tuple[str, tuple[str, ...]]] = {
         ('user', 'farm_owner', 'farm_member', 'staff', 'admin', 'super_admin'),
     ),
     'market:rates:manage': (
-        'Update culls and broiler market rates (manual; API sync later)',
+        'Update culls, broiler, and feed raw-material ₹/kg rates',
         ('staff', 'admin', 'super_admin'),
     ),
     'marketplace:read': (

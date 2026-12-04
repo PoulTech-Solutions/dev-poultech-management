@@ -124,11 +124,14 @@ async def test_admin_dashboard_sees_all_owners_farms_and_sales(
     assert owner_b['unit_id'] in unit_ids
     assert body['totals']['owner_count'] >= 2
     assert body['totals']['farm_count'] >= 2
+    assert body['totals']['shed_count'] >= body['totals']['farm_count']
     assert body['totals']['sale_count'] >= 3
 
     by_unit = {f['unit_id']: f for f in body['farms']}
     farm_a = by_unit[owner_a['unit_id']]
     farm_b = by_unit[owner_b['unit_id']]
+    assert farm_a['farm_name'] == 'Admin Dash Shed A'
+    assert farm_a['unit_name'] == 'Shed 1'
     assert farm_a['owner_email'] == owner_a['email']
     assert farm_b['owner_email'] == owner_b['email']
     assert {s['invoice_no'] for s in farm_a['sales']} == {'ADM-A1', 'ADM-A2'}

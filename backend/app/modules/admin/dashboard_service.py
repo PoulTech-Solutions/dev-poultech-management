@@ -51,6 +51,8 @@ class AdminDashboardService:
             ]
             farms.append(
                 AdminDashboardFarmCard(
+                    farm_id=row['farm_id'],
+                    farm_name=row['farm_name'],
                     unit_id=unit_id,
                     unit_name=row['unit_name'],
                     farm_type=row['farm_type'],
@@ -58,6 +60,7 @@ class AdminDashboardService:
                     district=row['district'],
                     owner_user_id=row['owner_user_id'],
                     owner_email=row['owner_email'],
+                    owner_name=row.get('owner_name') or '',
                     income_inr=row['income_inr'],
                     expenses_inr=row['expenses_inr'],
                     profit_inr=row['profit_inr'],
@@ -77,7 +80,8 @@ class AdminDashboardService:
             from_date=from_date,
             to_date=to_date,
             totals=AdminDashboardTotals(
-                farm_count=len(farms),
+                farm_count=len({f.farm_id for f in farms}),
+                shed_count=len(farms),
                 owner_count=len(owners),
                 sale_count=sum(f.sale_count for f in farms),
                 expense_count=sum(f.expense_count for f in farms),
