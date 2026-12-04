@@ -6,17 +6,12 @@ from httpx import AsyncClient
 
 from app.modules.mitra.gst import compute_gst_line
 from app.tests.conftest import bearer, register_and_verify
+from app.tests.modules.mitra.payloads import LAYER_UNIT_CREATE
 
 _SELLER_GSTIN = '27AACCU9603R1ZM'
 _BUYER_GSTIN = '09AABCU9603R1ZK'
 
-_UNIT = {
-    'name': 'GST Shed',
-    'farm_type': 'broiler',
-    'contact_phone': '9876501111',
-    'state': 'Maharashtra',
-    'district': 'Pune',
-}
+_UNIT = {**LAYER_UNIT_CREATE, 'name': 'GST Shed', 'contact_phone': '9876501111'}
 
 
 async def _login(client: AsyncClient) -> dict:

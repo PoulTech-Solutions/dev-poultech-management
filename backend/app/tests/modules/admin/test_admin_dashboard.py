@@ -16,19 +16,18 @@ from app.tests.conftest import (
     relogin,
     tokens_email,
 )
+from app.tests.modules.mitra.payloads import LAYER_UNIT_CREATE
 
 pytestmark = pytest.mark.asyncio
 
 _UNIT_A = {
+    **LAYER_UNIT_CREATE,
     'name': 'Admin Dash Shed A',
-    'farm_type': 'broiler',
     'contact_phone': '9876501001',
-    'state': 'Maharashtra',
-    'district': 'Pune',
 }
 _UNIT_B = {
+    **LAYER_UNIT_CREATE,
     'name': 'Admin Dash Shed B',
-    'farm_type': 'layer',
     'contact_phone': '9876501002',
     'state': 'Karnataka',
     'district': 'Bengaluru',
