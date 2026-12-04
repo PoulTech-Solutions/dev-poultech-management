@@ -14,14 +14,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.constants import RoleName
-from app.core.exceptions import ConflictError, ForbiddenError
+from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
 from app.core.market_errors import MarketDataUnavailableError
 from app.core.redis_conn import get_redis
+from app.db.models.market import MarketRawMaterialRate
 from app.db.models.users import User
 from app.modules.geo.repository import GeoRepository
 from app.modules.market.calendar_util import list_recent_months, week_day_span, week_of_month
 from app.modules.market.necc_client import fetch_necc_sheet_html, parse_necc_html
 from app.modules.market.products import MANUAL_PRODUCTS, POULTRY_PRODUCTS
+from app.modules.market.raw_materials import RAW_MATERIAL_GROUPS, RAW_MATERIALS, RAW_MATERIALS_BY_CODE
 from app.modules.market.repository import MarketRepository
 from app.modules.market.schemas import (
     AdminDistrictHubItem,
@@ -41,6 +43,9 @@ from app.modules.market.schemas import (
     MarketTrendResponse,
     MarketZoneItem,
     MarketZonesResponse,
+    RawMaterialGroupItem,
+    RawMaterialRateItem,
+    RawMaterialRateListResponse,
 )
 from app.modules.market.zones import (
     DEFAULT_FALLBACK_ZONE,
@@ -82,6 +87,10 @@ async def _redis_delete(key: str) -> None:
         await asyncio.wait_for(get_redis().delete(key), timeout=_REDIS_OP_TIMEOUT)
     except (TimeoutError, OSError, ConnectionError) as exc:
         log.warning('market_redis_delete_skipped', key=key, error=str(exc))
+
+
+def _money(value: Decimal) -> str:
+    return f'{Decimal(value).quantize(Decimal("0.01"))}'
 
 
 def _decimal_str(value: Decimal | float) -> str:
@@ -1061,6 +1070,38 @@ class MarketService:
             year=year_series,
             history=history,
             zone=zone_name,
+        )
+
+    async def list_raw_material_rates(self) -> RawMaterialRateListResponse:
+        stored = {row.code: row for row in await self._repo.list_raw_material_rates()}
+        items = [self._raw_material_item(spec.code, stored.get(spec.code)) for spec in RAW_MATERIALS]
+        groups = [RawMaterialGroupItem(id=group_id, title=title) for group_id, title in RAW_MATERIAL_GROUPS]
+        return RawMaterialRateListResponse(groups=groups, items=items)
+
+    async def upsert_raw_material_rate(
+        self,
+        code: str,
+        price: Decimal,
+        updated_by: uuid.UUID,
+    ) -> RawMaterialRateItem:
+        spec = RAW_MATERIALS_BY_CODE.get(code)
+        if spec is None:
+            raise NotFoundError('Unknown raw material', code='raw_material_not_found')
+        await self._repo.upsert_raw_material_rate(code=code, price=price, updated_by=updated_by)
+        await self._db.commit()
+        row = await self._repo.get_raw_material_rate(code)
+        log.info('raw_material_rate_upsert_ok', code=code, price=_money(price))
+        return self._raw_material_item(code, row)
+
+    def _raw_material_item(self, code: str, row: MarketRawMaterialRate | None) -> RawMaterialRateItem:
+        spec = RAW_MATERIALS_BY_CODE[code]
+        price = row.price if row is not None else spec.default_price
+        return RawMaterialRateItem(
+            id=spec.code,
+            name=spec.name,
+            group=spec.group,
+            price=_money(price),
+            updated_at=row.updated_at if row is not None else None,
         )
 
     async def _invalidate_dashboard_cache(self, user_id: uuid.UUID | None = None) -> None:

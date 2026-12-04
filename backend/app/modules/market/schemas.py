@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
@@ -210,6 +211,46 @@ class ManualPoultryRateReadResponse(BaseModel):
     today_editable: bool = True
     yesterday_editable: bool = True
     tomorrow_editable: bool = True
+
+
+class RawMaterialGroupItem(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    id: Literal['energy', 'fiber', 'protein']
+    title: str
+
+
+class RawMaterialRateItem(BaseModel):
+    """One ₹/kg row. `id` matches the Expo catalog id."""
+
+    model_config = ConfigDict(extra='forbid')
+
+    id: str
+    name: str
+    group: Literal['energy', 'fiber', 'protein']
+    price: str
+    unit: Literal['kg'] = 'kg'
+    updated_at: datetime | None = None
+
+
+class RawMaterialRateListResponse(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    currency: Literal['INR'] = 'INR'
+    unit: Literal['kg'] = 'kg'
+    groups: list[RawMaterialGroupItem]
+    items: list[RawMaterialRateItem]
+
+
+class RawMaterialRateUpsertRequest(_StrictModel):
+    price: Decimal = Field(ge=0, le=Decimal('999999.99'), decimal_places=2)
+
+    @field_validator('price', mode='before')
+    @classmethod
+    def _coerce_decimal(cls, value: object) -> object:
+        if value is None or value == '':
+            return value
+        return Decimal(str(value))
 
 
 class MarketEggSheetResponse(BaseModel):

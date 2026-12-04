@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Path, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -22,6 +22,9 @@ from app.modules.market.schemas import (
     MarketTrendResponse,
     MarketZonePreferenceRequest,
     MarketZonesResponse,
+    RawMaterialRateItem,
+    RawMaterialRateListResponse,
+    RawMaterialRateUpsertRequest,
 )
 from app.modules.market.service import MarketService
 from app.modules.users.repository import UsersRepository
@@ -211,6 +214,27 @@ async def upsert_poultry_rates(
         actor_role=user.role,
         apply_all_zones=payload.apply_all_zones,
     )
+
+
+@router.get('/raw-materials', dependencies=[Depends(limit('market:read'))])
+async def list_raw_materials(user: CurrentUser, market: MarketS) -> RawMaterialRateListResponse:
+    """Shared ₹/kg feed list. Same numbers for every logged-in farmer."""
+    return await market.list_raw_material_rates()
+
+
+@router.put(
+    '/admin/raw-materials/{code}',
+    dependencies=[Depends(limit('market:admin'))],
+    response_model=RawMaterialRateItem,
+)
+async def upsert_raw_material_rate(
+    payload: RawMaterialRateUpsertRequest,
+    user: RatesManager,
+    market: MarketS,
+    code: Annotated[str, Path(min_length=1, max_length=40, pattern=r'^[a-z0-9]+(?:-[a-z0-9]+)*$')],
+) -> RawMaterialRateItem:
+    """Staff, admin, and super admin publish one ₹/kg rate. Farmers read it on the next load."""
+    return await market.upsert_raw_material_rate(code, payload.price, user.user_id)
 
 
 @router.get('/eggs/compare', dependencies=[Depends(limit('market:read'))])

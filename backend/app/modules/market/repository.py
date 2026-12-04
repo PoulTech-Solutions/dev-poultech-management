@@ -13,6 +13,7 @@ from app.db.models.market import (
     MarketEggMonthSummary,
     MarketEggZone,
     MarketPoultryDaily,
+    MarketRawMaterialRate,
     MarketSyncRun,
 )
 from app.modules.market.zones import normalize_lookup_key
@@ -416,6 +417,35 @@ class MarketRepository:
         )
         rows = (await self.db.execute(stmt)).all()
         return [(row.rate_date, row.price) for row in rows]
+
+    async def list_raw_material_rates(self) -> list[MarketRawMaterialRate]:
+        stmt = select(MarketRawMaterialRate)
+        return list((await self.db.execute(stmt)).scalars().all())
+
+    async def get_raw_material_rate(self, code: str) -> MarketRawMaterialRate | None:
+        stmt = select(MarketRawMaterialRate).where(MarketRawMaterialRate.code == code)
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def upsert_raw_material_rate(
+        self,
+        *,
+        code: str,
+        price: Decimal,
+        updated_by: uuid.UUID | None,
+    ) -> None:
+        stmt = (
+            insert(MarketRawMaterialRate)
+            .values(code=code, price=price, updated_by=updated_by)
+            .on_conflict_do_update(
+                index_elements=['code'],
+                set_={
+                    'price': price,
+                    'updated_by': updated_by,
+                    'updated_at': func.now(),
+                },
+            )
+        )
+        await self.db.execute(stmt)
 
     async def prune_stale_sheet(self, year: int, month: int) -> None:
         """Optional cleanup when re-syncing a month (zones removed from NECC)."""

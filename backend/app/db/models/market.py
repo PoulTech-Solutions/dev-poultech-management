@@ -94,6 +94,25 @@ class MarketPoultryDaily(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     )
 
 
+class MarketRawMaterialRate(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """Current ₹/kg for one feed raw material. The catalog (name, group) lives in code."""
+
+    __tablename__ = 'market_raw_material_rates'
+
+    code: Mapped[str] = mapped_column(String(40), nullable=False, unique=True)
+    price: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey('users.id', ondelete='SET NULL'), nullable=True
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            'price >= 0 AND price <= 999999.99',
+            name='ck_market_raw_material_price',
+        ),
+    )
+
+
 class MarketSyncRun(Base, UUIDPrimaryKeyMixin):
     __tablename__ = 'market_sync_runs'
 

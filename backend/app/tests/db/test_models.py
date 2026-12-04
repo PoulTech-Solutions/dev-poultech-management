@@ -19,6 +19,7 @@ EXPECTED_TABLES = {
     'market_egg_daily',
     'market_egg_month_summaries',
     'market_sync_runs',
+    'market_raw_material_rates',
     'geo_pincodes',
     'geo_offices',
     'mitra_billing_sales',
@@ -46,6 +47,8 @@ EXPECTED_TABLES = {
     'marketplace_cart_items',
     'marketplace_orders',
     'marketplace_order_items',
+    'staff_tasks',
+    'staff_task_types',
 }
 
 
