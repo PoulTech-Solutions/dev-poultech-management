@@ -22,8 +22,9 @@ def upgrade() -> None:
         'geo_pincodes',
         ['state', 'district'],
         unique=False,
+        if_not_exists=True,
     )
 
 
 def downgrade() -> None:
-    op.drop_index('ix_geo_pincodes_state_district', table_name='geo_pincodes')
+    op.drop_index('ix_geo_pincodes_state_district', table_name='geo_pincodes', if_exists=True)
