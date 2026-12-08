@@ -18,6 +18,8 @@ class _DailyBase(BaseModel):
     closing_birds: int | None = Field(default=None, ge=0)
     feed_kg: float | None = Field(default=None, ge=0)
     feed_g_per_bird: float | None = Field(default=None, ge=0)
+    operations_vaccination: str | None = Field(default=None, max_length=500)
+    medication: str | None = Field(default=None, max_length=500)
     remarks: str | None = Field(default=None, max_length=2000)
 
 
@@ -41,12 +43,13 @@ class PulletDailyRecord(BroilerLikeDailyRecord):
 
 class LayerLikeDailyRecord(_DailyBase):
     culls_removed: int | None = Field(default=None, ge=0)
+    good_eggs: int | None = Field(default=None, ge=0)
     egg_numbers: int | None = Field(default=None, ge=0)
     egg_trays: float | None = Field(default=None, ge=0)
-    lay_percent: float | None = Field(default=None, ge=0, le=100)
+    lay_percent: float | None = Field(default=None, ge=0, le=1000)
     broken_eggs: int | None = Field(default=None, ge=0)
     egg_weight_g: float | None = Field(default=None, ge=0)
-    production_pct: float | None = Field(default=None, ge=0, le=100)
+    production_pct: float | None = Field(default=None, ge=0, le=1000)
 
 
 class BreederDailyRecord(_DailyBase):
@@ -96,11 +99,44 @@ _DAILY_MODELS: dict[FarmUnitType, type[BaseModel]] = {
 }
 
 
+def _apply_layer_production(parsed: dict[str, Any]) -> dict[str, Any]:
+    """Trays and HD% come from good eggs + breakage. Each field stays its own key."""
+    if parsed.get('good_eggs') is None and parsed.get('broken_eggs') is None:
+        return parsed
+    good = int(parsed.get('good_eggs') or 0)
+    broken = int(parsed.get('broken_eggs') or 0)
+    total = good + broken
+    parsed['egg_numbers'] = total
+    parsed['egg_trays'] = round(total / 30, 4)
+    opening = int(parsed.get('opening_birds') or 0)
+    parsed['lay_percent'] = round((total / opening) * 100, 4) if opening else 0.0
+    return parsed
+
+
+def _coerce_daily_numbers(raw: dict[str, Any], parsed: dict[str, Any]) -> dict[str, Any]:
+    """Blank counts save as 0. Mortality cannot exceed the opening flock."""
+    parsed['mortality'] = int(parsed.get('mortality') or 0)
+    parsed['feed_kg'] = float(parsed.get('feed_kg') or 0)
+    for key in ('culls_removed', 'good_eggs', 'broken_eggs'):
+        if key in raw or parsed.get(key) is not None:
+            parsed[key] = int(parsed.get(key) or 0)
+    opening = parsed.get('opening_birds')
+    if opening is not None and parsed['mortality'] > int(opening):
+        raise ValueError('Mortality cannot be greater than flock size')
+    if opening is not None:
+        parsed['closing_birds'] = max(0, int(opening) - parsed['mortality'])
+    return parsed
+
+
 def validate_daily_data(farm_type: FarmUnitType, data: dict[str, Any]) -> dict[str, Any]:
     model = _DAILY_MODELS.get(farm_type)
     if model is None:
         raise ValueError(f'daily records are not used for farm type {farm_type.value}')
-    return model.model_validate(data).model_dump(mode='json')
+    parsed = model.model_validate(data).model_dump(mode='json')
+    parsed = _coerce_daily_numbers(data, parsed)
+    if farm_type in (FarmUnitType.LAYER, FarmUnitType.DUCK_LAYER, FarmUnitType.QUAIL):
+        parsed = _apply_layer_production(parsed)
+    return parsed
 
 
 def validate_hatchery_batch(data: dict[str, Any]) -> dict[str, Any]:

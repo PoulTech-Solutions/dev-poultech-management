@@ -168,21 +168,35 @@ class MitraGstMixin:
         payload: BillingSaleCreateRequest,
         settings: MitraUnitBillingSettings | None,
     ) -> dict:
-        line_subtotal = payload.quantity * payload.rate_inr
-        if payload.amount_inr is not None and not (settings and settings.is_gst_registered):
+        if payload.bill_kind and payload.amount_inr is not None:
             line_subtotal = payload.amount_inr
-
-        pos = payload.place_of_supply_state
-        pos = pos or (settings.default_place_of_supply_state if settings else None)
+        else:
+            line_subtotal = payload.quantity * payload.rate_inr
+            if payload.amount_inr is not None and not (settings and settings.is_gst_registered):
+                line_subtotal = payload.amount_inr
 
         gst_rate = await self._resolve_gst_rate(
             owner_user_id, payload.hsn_sac, payload.gst_rate_pct, settings
         )
+        explicit_receipt = payload.invoice_kind == 'receipt'
+        explicit_tax = payload.invoice_kind == 'tax_invoice'
+        if explicit_receipt:
+            gst_rate = Decimal('0')
         registered = bool(settings and settings.is_gst_registered)
+        seller_state = settings.seller_state_code if settings else None
+        if not seller_state and payload.seller_gstin:
+            seller_state = payload.seller_gstin[:2]
+        pos = payload.place_of_supply_state or (
+            settings.default_place_of_supply_state if settings else None
+        )
+        if explicit_tax and not pos:
+            pos = seller_state
         tax_inc = payload.tax_inclusive
 
-        apply_tax = registered and gst_rate > 0
-        if apply_tax and (not settings or not settings.seller_state_code or not pos):
+        apply_tax = (not explicit_receipt) and gst_rate > 0 and (explicit_tax or registered)
+        if explicit_tax and gst_rate <= 0:
+            raise AppError('Enter a GST rate for a GST invoice', code='mitra_gst_rate_invalid')
+        if apply_tax and (not seller_state or not pos):
             raise AppError(
                 'Seller state and place of supply are required for GST invoices',
                 code='mitra_gst_state_required',
@@ -191,7 +205,7 @@ class MitraGstMixin:
         totals = compute_gst_line(
             line_value_inr=line_subtotal,
             gst_rate_pct=gst_rate,
-            seller_state_code=settings.seller_state_code if settings else None,
+            seller_state_code=seller_state,
             place_of_supply_state=pos,
             tax_inclusive=tax_inc,
             is_gst_registered=apply_tax and gst_rate > 0,

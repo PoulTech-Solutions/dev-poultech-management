@@ -6,6 +6,7 @@ from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.modules.mitra.api_dates import OptionalFlexibleDate
 from app.modules.mitra.gst import normalize_gstin, normalize_state_code
 
 INVOICE_KINDS = frozenset({'tax_invoice', 'bill_of_supply', 'receipt'})
@@ -56,7 +57,7 @@ class GstRateSlabCreate(_Strict):
     hsn_sac: str = Field(min_length=4, max_length=12)
     label: str = Field(min_length=1, max_length=120)
     gst_rate_pct: Decimal = Field(ge=0, le=100)
-    effective_from: date | None = None
+    effective_from: OptionalFlexibleDate = None
     notes: str | None = Field(default=None, max_length=500)
 
 
@@ -64,7 +65,7 @@ class GstRateSlabUpdate(_Strict):
     hsn_sac: str | None = Field(default=None, min_length=4, max_length=12)
     label: str | None = Field(default=None, min_length=1, max_length=120)
     gst_rate_pct: Decimal | None = Field(default=None, ge=0, le=100)
-    effective_from: date | None = None
+    effective_from: OptionalFlexibleDate = None
     is_active: bool | None = None
     notes: str | None = Field(default=None, max_length=500)
 
