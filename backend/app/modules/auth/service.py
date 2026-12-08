@@ -992,12 +992,15 @@ class AuthService:
         response = JSONResponse(body, status_code=status_code)
         if issued.refresh_token:
             max_age = issued.cookie_max_age or (self._s.refresh_token_days * 86400)
+            # Browsers reject SameSite=None unless Secure=true. Railway often runs
+            # APP_ENV=dev over HTTPS, so do not key Secure only off is_prod.
+            secure = self._s.is_prod or self._s.refresh_cookie_samesite == 'none'
             response.set_cookie(
                 self._s.refresh_cookie_name,
                 issued.refresh_token,
                 max_age=max_age,
                 httponly=True,
-                secure=self._s.is_prod,
+                secure=secure,
                 samesite=self._s.refresh_cookie_samesite,
                 path='/api/v1/auth',
             )

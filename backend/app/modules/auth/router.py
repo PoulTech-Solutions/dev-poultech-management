@@ -101,7 +101,10 @@ async def logout(user: CurrentUser, auth: AuthS, settings: SettingsDep) -> Respo
     await auth.logout(user_id=user.user_id, session_id=user.session_id)
     response = Response(status_code=204)
     response.delete_cookie(
-        settings.refresh_cookie_name, path='/api/v1/auth', samesite=settings.refresh_cookie_samesite
+        settings.refresh_cookie_name,
+        path='/api/v1/auth',
+        secure=settings.is_prod or settings.refresh_cookie_samesite == 'none',
+        samesite=settings.refresh_cookie_samesite,
     )
     return response
 
