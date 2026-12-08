@@ -68,7 +68,7 @@ def _iter_csv(text: str) -> Iterator[dict[str, str | None]]:
             continue
         state = _title(str(raw.get(state_col, '')).strip())[:100]
         district = _title(str(raw.get(district_col, '')).strip())[:100]
-        if not state or not district:
+        if not state or not district or state.lower() in {'null', 'na', 'nil', 'none'}:
             continue
         taluk_raw = str(raw.get(tehsil_col, '')).strip() if tehsil_col else ''
         taluk = _title(taluk_raw)[:100] if taluk_raw and taluk_raw.upper() not in {'NA', 'NIL', 'NULL'} else None
@@ -145,9 +145,25 @@ async def _run(*, csv_path: Path | None, url: str | None) -> int:
             total_offices += await repo.upsert_offices(chunk)
             await db.commit()
     print(f'Imported {len(pin_list)} unique pincodes ({total_pins} upserts), {len(unique_offices)} offices')
+    await _clear_geo_catalog_cache()
     if settings.geo_pincode_strict:
         print('GEO_PINCODE_STRICT=true — profiles must use imported pincodes only.')
     return 0
+
+
+async def _clear_geo_catalog_cache() -> None:
+    """Drop Redis catalog lists so /geo/states|districts|tehsils see fresh DB rows."""
+    try:
+        from app.core.redis_conn import get_redis
+
+        redis = get_redis()
+        removed = 0
+        async for key in redis.scan_iter(match='geo:v2:catalog*', count=200):
+            await redis.delete(key)
+            removed += 1
+        print(f'Cleared {removed} geo catalog cache key(s)', file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 - import must not fail only because cache clear failed
+        print(f'geo catalog cache clear skipped: {exc}', file=sys.stderr)
 
 
 def main() -> None:

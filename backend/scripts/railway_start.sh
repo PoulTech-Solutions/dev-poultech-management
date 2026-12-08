@@ -36,5 +36,24 @@ if [ "${RAILWAY_SYNC_NECC_ON_BOOT:-0}" = "1" ]; then
     || echo "railway_start: NECC sync failed" &
 fi
 
+# Optional full India Post geo import (states/districts/tehsils/pincodes).
+# Set RAILWAY_IMPORT_GEO_ON_BOOT=1 once, wait for logs, then set back to 0.
+if [ "${RAILWAY_IMPORT_GEO_ON_BOOT:-0}" = "1" ]; then
+  echo "railway_start: importing India pincode directory in background..."
+  (
+    python -m scripts.import_india_pincodes \
+      && echo "railway_start: geo pincode import done"
+  ) || echo "railway_start: geo pincode import failed" &
+fi
+
+# Optional: remove invalid CSV rows + flush Redis geo catalogs.
+if [ "${RAILWAY_CLEAR_GEO_CACHE_ON_BOOT:-0}" = "1" ]; then
+  echo "railway_start: cleaning invalid geo rows + catalog cache..."
+  python -m scripts.cleanup_invalid_geo_states \
+    || echo "railway_start: geo cleanup failed"
+  python -m scripts.clear_geo_catalog_cache \
+    || echo "railway_start: geo catalog cache clear failed"
+fi
+
 PORT="${PORT:-8000}"
 exec uvicorn app.main:app --host 0.0.0.0 --port "$PORT" --proxy-headers
