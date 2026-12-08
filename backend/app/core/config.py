@@ -81,8 +81,13 @@ class Settings(BaseSettings):
     max_password_length: int = 128
 
     # EMAIL_BACKEND / SMTP_* / SMTP_FROM_NAME / EMAIL_TAGLINE — from `.env` only.
-    # Compose must not hard-override these. Local OTP mail is Brevo SMTP.
-    email_backend: Literal['console', 'smtp'] = 'console'
+    # Compose must not hard-override these.
+    # - console: print OTP in logs (local / Railway fallback)
+    # - smtp: Brevo/Gmail SMTP (often blocked on Railway outbound)
+    # - brevo: Brevo HTTPS API (works on Railway; needs BREVO_API_KEY)
+    email_backend: Literal['console', 'smtp', 'brevo'] = 'console'
+    # When true, OTP runs in the API process (no Celery email worker).
+    email_inline: bool = False
     smtp_host: str = 'localhost'
     smtp_port: int = 587
     smtp_user: str = ''
@@ -91,6 +96,9 @@ class Settings(BaseSettings):
     smtp_from: str = 'no-reply@poultech.local'
     smtp_from_name: str = 'Poultech Solution'
     email_tagline: str = 'Smart solutions for profitable poultry'
+    # Brevo → SMTP & API → API keys (starts with xkeysib-…). Not the SMTP key.
+    brevo_api_key: str = ''
+    brevo_api_url: str = 'https://api.brevo.com/v3/smtp/email'
 
     cors_origins: str = 'http://localhost:5173'
     google_client_id: str = ''
