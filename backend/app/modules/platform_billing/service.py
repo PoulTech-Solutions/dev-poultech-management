@@ -626,20 +626,31 @@ class PlatformBillingService:
                     select(PlatformOrder).where(PlatformOrder.gateway_order_id == gateway_order_id)
                 )
                 order = row.scalar_one_or_none()
-                if order and order.status != OrderStatus.PAID and amount == order.total_paise:
-                    await self._repo.mark_order_paid(
-                        order,
-                        gateway_payment_id=gateway_payment_id,
-                        user_message=SUCCESS_USER_MESSAGE,
-                    )
-                    plan = await self._repo.get_plan(order.plan_id)
-                    if plan:
-                        await self._repo.upsert_active_subscription(
-                            user_id=order.user_id,
-                            plan=plan,
-                            renewal_mode=order.renewal_mode,
+                if order is not None:
+                    if order.status != OrderStatus.PAID and amount == order.total_paise:
+                        await self._repo.mark_order_paid(
+                            order,
+                            gateway_payment_id=gateway_payment_id,
+                            user_message=SUCCESS_USER_MESSAGE,
                         )
-                        await self._apply_entitlements(order.user_id, plan)
+                        plan = await self._repo.get_plan(order.plan_id)
+                        if plan:
+                            await self._repo.upsert_active_subscription(
+                                user_id=order.user_id,
+                                plan=plan,
+                                renewal_mode=order.renewal_mode,
+                            )
+                            await self._apply_entitlements(order.user_id, plan)
+                else:
+                    # Same Razorpay webhook endpoint also confirms marketplace checkouts.
+                    from app.modules.marketplace.service import MarketplaceService
+
+                    market = MarketplaceService(self._db, self._settings)
+                    await market.capture_payment_from_webhook(
+                        gateway_order_id=gateway_order_id,
+                        gateway_payment_id=gateway_payment_id,
+                        payment_method=entity.get('method'),
+                    )
             stored.status = 'processed'
             stored.processed_at = datetime.now(UTC)
         except Exception as exc:

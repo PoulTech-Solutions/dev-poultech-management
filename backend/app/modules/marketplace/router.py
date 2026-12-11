@@ -18,13 +18,19 @@ from app.modules.marketplace.schemas import (
     CheckoutRequest,
     CheckoutResponse,
     CheckoutVerifyRequest,
+    NotificationListResponse,
+    NotificationResponse,
     OrderListResponse,
     OrderResponse,
     ProductListResponse,
     ProductResponse,
+    RefundRequest,
     SellerOrderStatusRequest,
     SellerProductCreateRequest,
     SellerProductUpdateRequest,
+    SettlementListResponse,
+    SettlementMarkPaidRequest,
+    SettlementResponse,
 )
 from app.modules.marketplace.service import MarketplaceService
 
@@ -136,6 +142,36 @@ async def get_order(
     return await market.get_buyer_order(user, order_id)
 
 
+@router.post('/orders/{order_id}/refund', dependencies=[Depends(limit('marketplace:read'))])
+async def refund_order(
+    order_id: uuid.UUID,
+    payload: RefundRequest,
+    user: Reader,
+    market: MarketS,
+) -> OrderResponse:
+    return await market.refund_order(user, order_id, reason=payload.reason)
+
+
+@router.get('/notifications', dependencies=[Depends(limit('marketplace:read'))])
+async def list_notifications(
+    user: Reader,
+    market: MarketS,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    unread_only: bool = False,
+) -> NotificationListResponse:
+    return await market.list_notifications(
+        user, limit=limit, offset=offset, unread_only=unread_only
+    )
+
+
+@router.post('/notifications/{notification_id}/read', dependencies=[Depends(limit('marketplace:read'))])
+async def mark_notification_read(
+    notification_id: uuid.UUID, user: Reader, market: MarketS
+) -> NotificationResponse:
+    return await market.mark_notification_read(user, notification_id)
+
+
 @router.get('/seller/products', dependencies=[Depends(limit('marketplace:write'))])
 async def seller_products(
     user: Writer,
@@ -191,6 +227,19 @@ async def seller_order_status(
     return await market.update_seller_order_status(user, order_id, payload.status)
 
 
+@router.get('/seller/settlements', dependencies=[Depends(limit('marketplace:write'))])
+async def seller_settlements(
+    user: Writer,
+    market: MarketS,
+    status: str | None = None,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> SettlementListResponse:
+    return await market.list_seller_settlements(
+        user, status=status, limit=limit, offset=offset
+    )
+
+
 @router.get('/admin/products', dependencies=[Depends(limit('marketplace:admin'))])
 async def admin_products(
     _user: Moderator,
@@ -214,3 +263,32 @@ async def admin_reject(
     product_id: uuid.UUID, _user: Moderator, market: MarketS
 ) -> ProductResponse:
     return await market.admin_set_status(product_id, 'rejected')
+
+
+@router.get('/admin/settlements', dependencies=[Depends(limit('marketplace:admin'))])
+async def admin_settlements(
+    _user: Moderator,
+    market: MarketS,
+    status: str | None = None,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> SettlementListResponse:
+    return await market.list_admin_settlements(status=status, limit=limit, offset=offset)
+
+
+@router.post(
+    '/admin/settlements/{settlement_id}/mark-paid',
+    dependencies=[Depends(limit('marketplace:admin'))],
+)
+async def admin_mark_settlement_paid(
+    settlement_id: uuid.UUID,
+    payload: SettlementMarkPaidRequest,
+    _user: Moderator,
+    market: MarketS,
+) -> SettlementResponse:
+    return await market.mark_settlement_paid(settlement_id, notes=payload.notes)
+
+
+@router.post('/admin/reconcile', dependencies=[Depends(limit('marketplace:admin'))])
+async def admin_reconcile(_user: Moderator, market: MarketS) -> dict[str, int]:
+    return await market.reconcile_pending_checkouts()

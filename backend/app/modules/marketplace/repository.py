@@ -9,9 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models.marketplace import (
     MarketplaceCart,
     MarketplaceCartItem,
+    MarketplaceCheckout,
+    MarketplaceNotification,
     MarketplaceOrder,
     MarketplaceOrderItem,
+    MarketplacePayment,
     MarketplaceProduct,
+    MarketplaceSettlement,
 )
 from app.db.models.platform_billing import PlatformPlan, PlatformSubscription
 from app.modules.marketplace.constants import ADVANCE_PLAN_CODE, OrderStatus, ProductStatus
@@ -134,10 +138,154 @@ class MarketplaceRepository:
             )
         ).scalar_one_or_none()
 
+    async def get_checkout_by_idempotency(self, key: str) -> MarketplaceCheckout | None:
+        return (
+            await self._db.execute(
+                select(MarketplaceCheckout).where(MarketplaceCheckout.idempotency_key == key)
+            )
+        ).scalar_one_or_none()
+
+    async def get_checkout(self, checkout_id: uuid.UUID) -> MarketplaceCheckout | None:
+        return (
+            await self._db.execute(
+                select(MarketplaceCheckout).where(MarketplaceCheckout.id == checkout_id)
+            )
+        ).scalar_one_or_none()
+
+    async def get_payment_by_checkout(self, checkout_id: uuid.UUID) -> MarketplacePayment | None:
+        return (
+            await self._db.execute(
+                select(MarketplacePayment).where(MarketplacePayment.checkout_id == checkout_id)
+            )
+        ).scalar_one_or_none()
+
+    async def get_payment_by_gateway_order(self, gateway_order_id: str) -> MarketplacePayment | None:
+        return (
+            await self._db.execute(
+                select(MarketplacePayment).where(
+                    MarketplacePayment.gateway_order_id == gateway_order_id
+                )
+            )
+        ).scalar_one_or_none()
+
+    async def orders_for_checkout(self, checkout_id: uuid.UUID) -> list[MarketplaceOrder]:
+        return list(
+            (
+                await self._db.execute(
+                    select(MarketplaceOrder)
+                    .where(MarketplaceOrder.checkout_id == checkout_id)
+                    .order_by(MarketplaceOrder.created_at.asc())
+                )
+            ).scalars().all()
+        )
+
     async def get_order(self, order_id: uuid.UUID) -> MarketplaceOrder | None:
         return (
             await self._db.execute(select(MarketplaceOrder).where(MarketplaceOrder.id == order_id))
         ).scalar_one_or_none()
+
+    async def list_settlements(
+        self,
+        *,
+        seller_id: uuid.UUID | None,
+        status: str | None,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[MarketplaceSettlement], int]:
+        stmt = select(MarketplaceSettlement)
+        count_stmt = select(func.count()).select_from(MarketplaceSettlement)
+        if seller_id is not None:
+            stmt = stmt.where(MarketplaceSettlement.seller_user_id == seller_id)
+            count_stmt = count_stmt.where(MarketplaceSettlement.seller_user_id == seller_id)
+        if status:
+            stmt = stmt.where(MarketplaceSettlement.status == status)
+            count_stmt = count_stmt.where(MarketplaceSettlement.status == status)
+        total = int((await self._db.execute(count_stmt)).scalar_one())
+        rows = (
+            await self._db.execute(
+                stmt.order_by(MarketplaceSettlement.created_at.desc()).limit(limit).offset(offset)
+            )
+        ).scalars().all()
+        return list(rows), total
+
+    async def get_settlement(self, settlement_id: uuid.UUID) -> MarketplaceSettlement | None:
+        return (
+            await self._db.execute(
+                select(MarketplaceSettlement).where(MarketplaceSettlement.id == settlement_id)
+            )
+        ).scalar_one_or_none()
+
+    async def get_settlement_for_order(
+        self, order_id: uuid.UUID, seller_id: uuid.UUID
+    ) -> MarketplaceSettlement | None:
+        return (
+            await self._db.execute(
+                select(MarketplaceSettlement).where(
+                    MarketplaceSettlement.order_id == order_id,
+                    MarketplaceSettlement.seller_user_id == seller_id,
+                )
+            )
+        ).scalar_one_or_none()
+
+    async def get_notification(
+        self, notification_id: uuid.UUID, user_id: uuid.UUID
+    ) -> MarketplaceNotification | None:
+        return (
+            await self._db.execute(
+                select(MarketplaceNotification).where(
+                    MarketplaceNotification.id == notification_id,
+                    MarketplaceNotification.user_id == user_id,
+                )
+            )
+        ).scalar_one_or_none()
+
+    async def list_notifications(
+        self, user_id: uuid.UUID, *, limit: int, offset: int, unread_only: bool = False
+    ) -> tuple[list[MarketplaceNotification], int]:
+        stmt = select(MarketplaceNotification).where(MarketplaceNotification.user_id == user_id)
+        count_stmt = select(func.count()).select_from(MarketplaceNotification).where(
+            MarketplaceNotification.user_id == user_id
+        )
+        if unread_only:
+            stmt = stmt.where(MarketplaceNotification.read_at.is_(None))
+            count_stmt = count_stmt.where(MarketplaceNotification.read_at.is_(None))
+        total = int((await self._db.execute(count_stmt)).scalar_one())
+        rows = (
+            await self._db.execute(
+                stmt.order_by(MarketplaceNotification.created_at.desc()).limit(limit).offset(offset)
+            )
+        ).scalars().all()
+        return list(rows), total
+
+    async def unread_notification_count(self, user_id: uuid.UUID) -> int:
+        return int(
+            (
+                await self._db.execute(
+                    select(func.count())
+                    .select_from(MarketplaceNotification)
+                    .where(
+                        MarketplaceNotification.user_id == user_id,
+                        MarketplaceNotification.read_at.is_(None),
+                    )
+                )
+            ).scalar_one()
+        )
+
+    async def list_stale_pending_payments(self, older_than: datetime) -> list[MarketplacePayment]:
+        return list(
+            (
+                await self._db.execute(
+                    select(MarketplacePayment)
+                    .join(MarketplaceCheckout, MarketplaceCheckout.id == MarketplacePayment.checkout_id)
+                    .where(
+                        MarketplacePayment.status.in_(('created', 'pending')),
+                        MarketplaceCheckout.expires_at.is_not(None),
+                        MarketplaceCheckout.expires_at < older_than,
+                    )
+                    .limit(100)
+                )
+            ).scalars().all()
+        )
 
     async def order_items(self, order_id: uuid.UUID) -> list[MarketplaceOrderItem]:
         return list(

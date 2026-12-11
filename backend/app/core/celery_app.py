@@ -20,7 +20,7 @@ celery_app = Celery(
     'poultech',
     broker=settings.celery_broker_url,
     backend=settings.celery_result_backend,
-    include=['app.tasks.email', 'app.tasks.market', 'app.tasks.billing'],
+    include=['app.tasks.email', 'app.tasks.market', 'app.tasks.billing', 'app.tasks.marketplace'],
 )
 
 celery_app.conf.update(
@@ -65,6 +65,7 @@ celery_app.conf.update(
         'app.tasks.email.*': {'queue': 'email'},
         'app.tasks.market.*': {'queue': 'scheduled'},
         'app.tasks.billing.*': {'queue': 'billing'},
+        'app.tasks.marketplace.*': {'queue': 'scheduled'},
     },
     beat_schedule={
         'market-sync-necc-egg-rates': {
@@ -73,6 +74,11 @@ celery_app.conf.update(
                 minute=settings.market_sync_cron_minute,
                 hour=settings.market_sync_cron_hour,
             ),
+            'options': {'queue': 'scheduled'},
+        },
+        'marketplace-reconcile': {
+            'task': 'app.tasks.marketplace.reconcile_marketplace',
+            'schedule': crontab(minute='*/15'),
             'options': {'queue': 'scheduled'},
         },
         **(

@@ -75,6 +75,15 @@ _TABLES = (
     'platform_billing_settings',
     'platform_coupons',
     'platform_plans',
+    'marketplace_notifications',
+    'marketplace_settlements',
+    'marketplace_order_items',
+    'marketplace_orders',
+    'marketplace_payments',
+    'marketplace_checkouts',
+    'marketplace_cart_items',
+    'marketplace_carts',
+    'marketplace_products',
 )
 
 

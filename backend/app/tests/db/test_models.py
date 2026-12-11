@@ -45,8 +45,12 @@ EXPECTED_TABLES = {
     'marketplace_products',
     'marketplace_carts',
     'marketplace_cart_items',
+    'marketplace_checkouts',
+    'marketplace_payments',
     'marketplace_orders',
     'marketplace_order_items',
+    'marketplace_settlements',
+    'marketplace_notifications',
     'staff_tasks',
     'staff_task_types',
 }
