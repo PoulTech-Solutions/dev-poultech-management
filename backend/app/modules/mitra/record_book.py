@@ -19,8 +19,8 @@ RECORD_BOOK_MAX_DAY_SPAN = 35
 PHASE_BANDS: list[tuple[str, int, int | None]] = [
     ('growing', 1, 17),
     ('pre_layer_phase1', 18, 34),
-    ('phase2', 35, 68),
-    ('phase3', 69, None),
+    ('phase2', 35, 70),
+    ('phase3', 71, 102),
 ]
 
 
@@ -97,9 +97,9 @@ def layer_std_for_week(week_no: int) -> LayerStdWeek:
         prod = 3.0 + (week_no - 18) * 2.5
         feed = 80 + (week_no - 17) * 1.5
         return LayerStdWeek(std_feed_g=feed, std_bwt_g=1250, std_prod_pct=prod)
-    if week_no <= 68:
+    if week_no <= 70:
         return LayerStdWeek(std_feed_g=110, std_bwt_g=1635, std_prod_pct=96.7 - (week_no - 35) * 0.15)
-    return LayerStdWeek(std_feed_g=110, std_bwt_g=1667, std_prod_pct=max(81.0, 88.6 - (week_no - 69) * 0.12))
+    return LayerStdWeek(std_feed_g=110, std_bwt_g=1667, std_prod_pct=max(81.0, 88.6 - (week_no - 71) * 0.12))
 
 
 def _build_day_row(
@@ -140,27 +140,56 @@ def _build_day_row(
         'lay_percent': lp,
         'record_id': str(saved.id) if saved else None,
         'filled': saved is not None,
-        'remarks': data.get('remarks'),
+        'remarks': data.get('remarks') if saved else None,
+        'culls_removed': (
+            int(_num(data, 'culls_removed')) if saved and data.get('culls_removed') is not None else None
+        ),
+        'good_eggs': (
+            int(_num(data, 'good_eggs')) if saved and data.get('good_eggs') is not None else None
+        ),
+        'broken_eggs': (
+            int(_num(data, 'broken_eggs')) if saved and data.get('broken_eggs') is not None else None
+        ),
+        'operations_vaccination': data.get('operations_vaccination') if saved else None,
+        'medication': data.get('medication') if saved else None,
     }
 
 
-def _weeks_from_buckets(week_buckets: dict[int, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+def _weeks_from_buckets(
+    week_buckets: dict[int, list[dict[str, Any]]],
+    *,
+    hen_housed: int,
+) -> list[dict[str, Any]]:
     weeks_out: list[dict[str, Any]] = []
+    running_mortality = 0
     for week_no in range(1, LAYER_CYCLE_WEEKS + 1):
         week_days = week_buckets.get(week_no)
         if not week_days:
             continue
         sum_mort = sum(int(d['mortality']) for d in week_days)
+        running_mortality += sum_mort
         sum_feed = sum(float(d['feed_kg'] or 0) for d in week_days)
-        sum_eggs = sum(int(d['egg_numbers'] or 0) for d in week_days)
-        avg_fpb_vals = [float(d['feed_g_per_bird'] or 0) for d in week_days if d['feed_g_per_bird']]
+        filled_egg_days = [d for d in week_days if d['filled'] and d.get('egg_numbers') is not None]
+        sum_eggs = sum(int(d['egg_numbers'] or 0) for d in filled_egg_days)
+        sum_birds = sum(int(d['opening_birds'] or 0) for d in filled_egg_days)
+        avg_fpb_vals = [
+            float(d['feed_g_per_bird'] or 0) for d in week_days if d['filled'] and d['feed_g_per_bird']
+        ]
         avg_fpb = round(sum(avg_fpb_vals) / len(avg_fpb_vals), 4) if avg_fpb_vals else 0.0
-        avg_lay_vals = [float(d['lay_percent'] or 0) for d in week_days if d['lay_percent']]
-        avg_lay = round(sum(avg_lay_vals) / len(avg_lay_vals), 4) if avg_lay_vals else 0.0
+        actual = round(sum_eggs / sum_birds * 100, 4) if week_no >= 18 and sum_birds else None
+        avg_lay = actual if actual is not None else 0.0
         ending_flock = week_days[-1]['closing_birds']
         std = layer_std_for_week(week_no)
         hhp = round(sum_mort / max(1, week_days[0]['opening_birds']) * 100, 4)
-        ecm = round(sum_eggs / max(1, ending_flock * len(week_days)) * 100, 4) if sum_eggs else 0.0
+        # ECM is early chick mortality: chicks dead on age days 1-7. Later weeks stay 0.
+        ecm = (
+            float(sum(int(d['mortality']) for d in week_days if 1 <= int(d['age_days']) <= 7))
+            if week_no == 1
+            else 0.0
+        )
+        hhe = (
+            round(sum_eggs / hen_housed * 100, 4) if week_no >= 18 and hen_housed > 0 and sum_eggs else None
+        )
         weeks_out.append(
             {
                 'week_no': week_no,
@@ -171,15 +200,18 @@ def _weeks_from_buckets(week_buckets: dict[int, list[dict[str, Any]]]) -> list[d
                 'footer': {
                     'ending_flock': ending_flock,
                     'total_mortality': sum_mort,
+                    'cumulative_mortality': running_mortality,
                     'total_feed_kg': round(sum_feed, 4),
                     'avg_feed_per_bird_g': avg_fpb,
                     'total_egg_numbers': sum_eggs,
                     'avg_lay_percent': avg_lay,
                     'hhp_percent': hhp,
                     'ecm': ecm,
+                    'hhe_percent': hhe,
+                    'actual_prod_percent': actual,
                     'std_feed_g': std.std_feed_g,
                     'std_bwt_g': std.std_bwt_g,
-                    'std_prod_percent': std.std_prod_pct,
+                    'std_prod_percent': std.std_prod_pct if week_no >= 18 else 0.0,
                 },
             }
         )
@@ -293,7 +325,7 @@ def build_record_book(
             days_out.append(row)
 
     live_birds = prev_closing
-    weeks_out = _weeks_from_buckets(week_buckets) if include_weeks else []
+    weeks_out = _weeks_from_buckets(week_buckets, hen_housed=hen) if include_weeks else []
 
     return {
         **meta,

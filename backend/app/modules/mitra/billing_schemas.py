@@ -6,6 +6,8 @@ from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.modules.mitra.api_dates import FlexibleDate, OptionalFlexibleDate
+from app.modules.mitra.bill_calc import compute_bill_amount
 from app.modules.mitra.gst import normalize_gstin, normalize_state_code
 from app.modules.mitra.gst_schemas import INVOICE_KINDS
 
@@ -25,7 +27,7 @@ def _money(v: Decimal | float | int) -> Decimal:
 
 class BillingSaleCreateRequest(_Strict):
     invoice_no: str = Field(min_length=1, max_length=64)
-    sale_date: date
+    sale_date: FlexibleDate
     flock_batch_ref: str | None = Field(default=None, max_length=64)
     buyer: str = Field(min_length=1, max_length=200)
     item: str = Field(min_length=1, max_length=120)
@@ -43,6 +45,9 @@ class BillingSaleCreateRequest(_Strict):
     place_of_supply_state: str | None = Field(default=None, max_length=2)
     gst_rate_pct: Decimal | None = Field(default=None, ge=0, le=100)
     tax_inclusive: bool = False
+    bill_kind: str | None = Field(default=None, max_length=16)
+    rate_unit: str | None = Field(default=None, max_length=32)
+    seller_gstin: str | None = None
 
     @field_validator('pay_mode')
     @classmethod
@@ -74,10 +79,33 @@ class BillingSaleCreateRequest(_Strict):
     def _pos(cls, v: str | None) -> str | None:
         return normalize_state_code(v)
 
+    @field_validator('seller_gstin')
+    @classmethod
+    def _seller_gstin(cls, v: str | None) -> str | None:
+        return normalize_gstin(v)
+
+    @model_validator(mode='after')
+    def _checked_line_amount(self) -> BillingSaleCreateRequest:
+        if not self.bill_kind:
+            return self
+        if not self.rate_unit:
+            raise ValueError('rate_unit is required when bill_kind is set')
+        amount = compute_bill_amount(
+            kind=self.bill_kind,
+            quantity=self.quantity,
+            rate=self.rate_inr,
+            rate_unit=self.rate_unit,
+            qty_unit=self.qty_unit,
+        )
+        if self.amount_inr is not None and abs(self.amount_inr - amount) > Decimal('0.01'):
+            raise ValueError('amount_inr does not match the rate and quantity')
+        self.amount_inr = amount
+        return self
+
 
 class BillingSaleUpdateRequest(_Strict):
     invoice_no: str | None = Field(default=None, min_length=1, max_length=64)
-    sale_date: date | None = None
+    sale_date: OptionalFlexibleDate = None
     flock_batch_ref: str | None = Field(default=None, max_length=64)
     buyer: str | None = Field(default=None, min_length=1, max_length=200)
     item: str | None = Field(default=None, min_length=1, max_length=120)
@@ -169,7 +197,7 @@ class BillingSaleListResponse(BaseModel):
 
 
 class ExpenseCreateRequest(_Strict):
-    expense_date: date
+    expense_date: FlexibleDate
     bill_no: str | None = Field(default=None, max_length=64)
     flock_batch_ref: str | None = Field(default=None, max_length=64)
     supplier: str = Field(min_length=1, max_length=200)
@@ -192,7 +220,7 @@ class ExpenseCreateRequest(_Strict):
 
 
 class ExpenseUpdateRequest(_Strict):
-    expense_date: date | None = None
+    expense_date: OptionalFlexibleDate = None
     bill_no: str | None = Field(default=None, max_length=64)
     flock_batch_ref: str | None = Field(default=None, max_length=64)
     supplier: str | None = Field(default=None, min_length=1, max_length=200)

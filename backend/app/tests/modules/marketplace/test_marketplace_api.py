@@ -75,6 +75,8 @@ async def test_checkout_verify_and_repeat_key(client: AsyncClient, seeded, db: A
     )
     assert first.status_code == 200, first.text
     assert first.json()['mock_mode'] is True
+    assert first.json()['checkout_id']
+    assert first.json()['order_ids']
     order_id = first.json()['order_id']
 
     again = await client.post(
@@ -84,6 +86,7 @@ async def test_checkout_verify_and_repeat_key(client: AsyncClient, seeded, db: A
     )
     assert again.status_code == 200, again.text
     assert again.json()['order_id'] == order_id
+    assert again.json()['checkout_id'] == first.json()['checkout_id']
 
     paid = await client.post(
         '/api/v1/marketplace/checkout/verify',
@@ -92,6 +95,11 @@ async def test_checkout_verify_and_repeat_key(client: AsyncClient, seeded, db: A
     )
     assert paid.status_code == 200, paid.text
     assert paid.json()['status'] == 'paid'
+    assert paid.json()['payment_status'] == 'captured'
+    assert paid.json()['checkout_id'] == first.json()['checkout_id']
+
+    notes = await client.get('/api/v1/marketplace/notifications', headers=headers)
+    assert notes.status_code == 200, notes.text
 
     empty = await client.post(
         '/api/v1/marketplace/checkout',

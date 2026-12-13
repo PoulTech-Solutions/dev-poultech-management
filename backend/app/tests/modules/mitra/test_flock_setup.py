@@ -4,6 +4,7 @@ from datetime import date
 
 import pytest
 
+from app.modules.mitra.api_dates import parse_required_date
 from app.modules.mitra.flock_setup import (
     FlockEntryAnchor,
     normalize_layer_flock_setup,
@@ -76,3 +77,8 @@ def test_assert_daily_before_gpd_entry_blocked() -> None:
         assert_daily_record_date_allowed(unit, date(2026, 1, 10))
     assert exc.value.code == 'mitra_record_before_flock_start'
     assert_daily_record_date_allowed(unit, date(2026, 4, 1))
+
+
+def test_api_date_accepts_dmy_and_iso() -> None:
+    assert parse_required_date('20/11/2026') == date(2026, 11, 20)
+    assert parse_required_date('2026-11-20') == date(2026, 11, 20)

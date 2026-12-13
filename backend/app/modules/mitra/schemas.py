@@ -8,6 +8,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
 from app.modules.auth.schemas import normalise_indian_mobile
+from app.modules.mitra.api_dates import FlexibleDate, OptionalFlexibleDate
 from app.modules.mitra.constants import MAX_FARM_UNITS_PER_OWNER, FarmUnitType
 from app.modules.mitra.flock_setup import normalize_layer_flock_setup, record_book_start_for_anchor
 
@@ -54,10 +55,10 @@ class FarmCreateRequest(_Strict):
     pincode: str | None = None
     address_line1: str | None = Field(default=None, max_length=255)
     notes: str | None = Field(default=None, max_length=4000)
-    hatch_date: date | None = None
-    grower_purchase_date: date | None = None
-    pullet_purchase_date: date | None = None
-    hen_housed_date: date | None = None
+    hatch_date: OptionalFlexibleDate = None
+    grower_purchase_date: OptionalFlexibleDate = None
+    pullet_purchase_date: OptionalFlexibleDate = None
+    hen_housed_date: OptionalFlexibleDate = None
     birds_placed: int | None = Field(default=None, ge=1)
     proprietor: str | None = Field(default=None, max_length=200)
 
@@ -97,10 +98,10 @@ class ShedCreateRequest(_Strict):
     """Add a shed under a farm. Name is assigned as Shed N."""
 
     farm_type: FarmUnitType
-    hatch_date: date | None = None
-    grower_purchase_date: date | None = None
-    pullet_purchase_date: date | None = None
-    hen_housed_date: date | None = None
+    hatch_date: OptionalFlexibleDate = None
+    grower_purchase_date: OptionalFlexibleDate = None
+    pullet_purchase_date: OptionalFlexibleDate = None
+    hen_housed_date: OptionalFlexibleDate = None
     birds_placed: int | None = Field(default=None, ge=1)
     proprietor: str | None = Field(default=None, max_length=200)
     notes: str | None = Field(default=None, max_length=4000)
@@ -156,7 +157,7 @@ class FarmUnitUpdateRequest(_Strict):
     pincode: str | None = None
     address_line1: str | None = Field(default=None, max_length=255)
     notes: str | None = Field(default=None, max_length=4000)
-    hatch_date: date | None = None
+    hatch_date: OptionalFlexibleDate = None
     chicks_received: int | None = Field(default=None, ge=0)
     transport_mortality: int | None = Field(default=None, ge=0)
     birds_placed: int | None = Field(default=None, ge=0)
@@ -221,6 +222,9 @@ class RecordBookWeekFooter(BaseModel):
     avg_lay_percent: float
     hhp_percent: float
     ecm: float
+    cumulative_mortality: int = 0
+    hhe_percent: float | None = None
+    actual_prod_percent: float | None = None
     std_feed_g: float
     std_bwt_g: float
     std_prod_percent: float
@@ -251,6 +255,11 @@ class RecordBookDayRow(BaseModel):
     record_id: str | None = None
     filled: bool
     remarks: str | None = None
+    culls_removed: int | None = None
+    good_eggs: int | None = None
+    broken_eggs: int | None = None
+    operations_vaccination: str | None = None
+    medication: str | None = None
 
 
 class RecordBookResponse(BaseModel):
@@ -348,7 +357,7 @@ class FarmTypeListResponse(BaseModel):
 
 
 class DailyRecordUpsertRequest(_Strict):
-    record_date: date
+    record_date: FlexibleDate
     data: dict[str, Any]
 
 

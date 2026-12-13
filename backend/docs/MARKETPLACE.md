@@ -1,6 +1,6 @@
 # Shop marketplace (backend)
 
-Server-backed **shop / cart / checkout / seller / moderation** — not egg NECC rates (`/market/*`).
+Server-backed **listings → cart → prepaid checkout → webhook orders → seller notify → settlement**.
 
 Base: `/api/v1/marketplace` · OpenAPI: `http://localhost:8000/docs` · JWT required.
 
@@ -9,89 +9,93 @@ App (Shop / Sell / Orders)
         ↓  Bearer JWT
 FastAPI /api/v1/marketplace/*
         ↓
-Postgres: products · carts · orders · order_items
-        ↓  Razorpay (mock | test | live via shared billing provider)
-Checkout create → client pay → verify → stock ↓ · cart clear
+Postgres: products · carts · checkouts · payments · orders (per seller)
+          · settlements · notifications
+        ↓  Razorpay (shared billing provider + /webhooks/razorpay)
+Checkout → pay → verify and/or webhook capture → stock ↓ · seller notify · settlement held
 ```
+
+## Payment model
+
+**Platform collects first → settle to seller later (escrow-style).**
+
+- One Razorpay charge for the full cart; **N seller orders** under one `checkout_id`.
+- `Payment` and `Order` are separate rows. Webhook (or verified `checkout/verify`) is source of truth.
+- Platform fee **5%** on seller gross; settlement **held 3 days** (or until delivered), then `payable`. Admin marks paid (Route Linked Accounts later).
 
 ## Permissions
 
 | Permission | Who | Used for |
 |------------|-----|----------|
-| `marketplace:read` | user, farm_owner, farm_member, staff, admin, super_admin | Browse, cart, pay, buyer orders |
-| `marketplace:write` | farm_owner, farm_member, admin, super_admin | Seller listings + seller order status |
-| `marketplace:moderate` | staff, admin, super_admin | Approve / reject listings |
+| `marketplace:read` | user, farm_owner, farm_member, staff, admin, super_admin | Browse, cart, pay, buyer orders, notifications, refund |
+| `marketplace:write` | farm_owner, farm_member, admin, super_admin | Seller listings, seller orders, settlements list |
+| `marketplace:moderate` | staff, admin, super_admin | Approve listings, mark settlements paid, reconcile |
 
-**Seller gate (extra):** Advance Mitra plan (`platform` plan code `advance`, active/trialing). UI and API both enforce this (`advance_plan_required`). Admins skip the plan check.
+**Seller gate:** Advance Mitra plan (`advance`, active/trialing). Admins skip the plan check.
 
-## Money & status
+## Order / payment status
 
-- Prices stored as **paise**; API responses use **INR** floats for the app.
-- Cart/checkout GST: **18%** (`1800` bps), same idea as Mitra billing.
-- Order status: `pending_payment` → `paid` → `confirmed` → `delivered` (buyer list hides unpaid pending).
-- Buyer-facing status may show `placed` for pending payment in some mappings; paid orders use `paid` / `confirmed` / `delivered`.
+- Checkout: `pending_payment` → `paid` / `cancelled` / `refunded`
+- Payment: `pending` → `captured` / `failed` / `refunded`
+- Order: `pending_payment` → `paid` → `accepted` → `shipped` → `delivered` → `completed` (or `cancelled` / `refunded`)
+- Settlement: `held` → `payable` → `paid` (or `reversed` / `failed`)
 
-## APIs by purpose
+Buyer list hides unpaid pending. Seller is notified only after payment capture.
 
-### A. Catalogue (Shop tab)
+## APIs
 
-| Method | Path | Purpose |
-|--------|------|---------|
-| GET | `/marketplace/categories` | Category list (`Chicks`, `Feed`, `Equipment`) |
-| GET | `/marketplace/products` | Search/list active products (`q`, `category`, `seller_id`, `limit`, `offset`) |
-| GET | `/marketplace/products/{id}` | Product detail popup |
-
-Product shape (summary): `{ id, name, category, description, price, unit, rating, stock, stock_qty, picture, image_url, dealer_name, dealer_phone, status, seller_user_id }`
-
-### B. Cart (buyer)
+### Catalogue / cart
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/marketplace/cart` | Current cart + line totals + GST |
-| PUT | `/marketplace/cart/items` | Upsert qty `{ product_id, quantity }` |
-| PATCH | `/marketplace/cart/items/{product_id}` | Set qty (`0` = remove) |
-| DELETE | `/marketplace/cart/items/{product_id}` | Remove one line |
-| DELETE | `/marketplace/cart` | Clear cart |
+| GET | `/marketplace/categories` | Categories |
+| GET | `/marketplace/products` | Browse (`q`, `category`, `seller_id`, page) |
+| GET | `/marketplace/products/{id}` | Detail |
+| GET/PUT/PATCH/DELETE | `/marketplace/cart…` | Persisted cart |
 
-Server uses DB price/stock — client prices are not trusted.
-
-### C. Checkout + pay (buyer)
+### Checkout + buyer orders
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| POST | `/marketplace/checkout` | Create pending order + Razorpay/mock order |
-| POST | `/marketplace/checkout/verify` | Verify payment; mark paid; decrement stock; clear cart |
-| GET | `/marketplace/orders` | My paid orders |
-| GET | `/marketplace/orders/{id}` | Order detail |
+| POST | `/marketplace/checkout` | Lock cart into checkout + Razorpay order (`idempotency_key`) |
+| POST | `/marketplace/checkout/verify` | Client verify; idempotent capture |
+| GET | `/marketplace/orders` | Buyer paid orders |
+| GET | `/marketplace/orders/{id}` | Detail + `payment_status` (poll while confirming) |
+| POST | `/marketplace/orders/{id}/refund` | Refund before payout; reverse settlement |
 
-**Checkout body:** `{ phone, delivery_note?, idempotency_key }`  
-**Checkout response:** `{ order_id, total_paise, currency, razorpay_order_id, razorpay_key_id, mock_mode, expires_at, subtotal, tax, total }`  
-**Verify body:** `{ order_id, razorpay_payment_id, razorpay_order_id?, razorpay_signature?, payment_method? }`
+**Checkout response:** `{ order_id, checkout_id, order_ids, payment_status, total_paise, currency, razorpay_*, mock_mode, expires_at, subtotal, tax, total }`
 
-Flow: `checkout` → Razorpay Checkout (or mock sheet) → `checkout/verify` with signature when `mock_mode=false`.
-
-### D. Seller (Sell tab) — `marketplace:write` + Advance
+### Notifications
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/marketplace/seller/products` | My listings |
-| POST | `/marketplace/seller/products` | Add product |
-| PATCH | `/marketplace/seller/products/{id}` | Edit price/stock/status/etc. |
-| DELETE | `/marketplace/seller/products/{id}` | Soft-delete / unpublish |
-| GET | `/marketplace/seller/orders` | Orders that include my products |
-| PATCH | `/marketplace/seller/orders/{id}/status` | `{ status: "confirmed"\|"delivered" }` for my lines |
+| GET | `/marketplace/notifications` | In-app inbox (`unread_only`) |
+| POST | `/marketplace/notifications/{id}/read` | Mark read |
 
-Create body: `{ name, category, description?, price, unit, picture?, image_url?, stock_qty?, dealer_name, dealer_phone, status? }`
-
-### E. Moderation — `marketplace:moderate`
+### Seller
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/marketplace/admin/products` | All listings (`status?`, pagination) |
-| POST | `/marketplace/admin/products/{id}/approve` | Set `active` |
-| POST | `/marketplace/admin/products/{id}/reject` | Set `rejected` |
+| CRUD | `/marketplace/seller/products` | Listings (Advance) |
+| GET | `/marketplace/seller/orders` | Incoming paid orders |
+| PATCH | `/marketplace/seller/orders/{id}/status` | `accepted` / `shipped` / `delivered` |
+| GET | `/marketplace/seller/settlements` | Payout ledger |
 
-## Seed / local setup
+### Admin
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET/POST | `/marketplace/admin/products…` | Moderate listings |
+| GET | `/marketplace/admin/settlements` | All settlements |
+| POST | `/marketplace/admin/settlements/{id}/mark-paid` | Manual payout |
+| POST | `/marketplace/admin/reconcile` | Expire stale checkouts; release holds |
+
+## Webhooks & jobs
+
+- Razorpay events hit `/api/v1/webhooks/razorpay` (same as Mitra billing). If no platform subscription order matches `gateway_order_id`, marketplace capture runs.
+- Celery beat: `app.tasks.marketplace.reconcile_marketplace` every 15 minutes.
+
+## Seed / local
 
 ```powershell
 cd backend
@@ -99,22 +103,12 @@ cd backend
 .\.venv\Scripts\python.exe -m scripts.seed_marketplace
 ```
 
-Seeds platform catalogue from the old demo products (named dealers, `seller_user_id` null).
+## COD (temporary client policy)
 
-## Razorpay
+`payment_method=cod` on `POST /marketplace/checkout/verify` confirms the checkout **without** Razorpay signature checks. Online methods (`upi` / `card` / `netbanking`) remain supported for later. Frontend flag: `MARKETPLACE_COD_ONLY`.
 
-Uses the **same** provider as Mitra `/billing` (`RAZORPAY_MODE`, keys). See `.env.example`.
+API order `status` for a confirmed COD order is returned as **`cod`** (not `paid`) until the seller moves it to accepted/shipped/delivered — cash is still due on delivery.
 
-| Mode | Behaviour |
-|------|-----------|
-| `mock` | Fake gateway order ids; app simulated pay sheet |
-| `test` / `live` | Real Razorpay Orders API + Checkout.js / native SDK |
+## Out of scope (later)
 
-## Out of v1
-
-Seller payouts/settlements, ratings DB, image object storage, COD, multi-currency.
-
-## Related
-
-- Catalog table in **API_CATALOG.md** § marketplace
-- Egg rates (different module): **MARKET_EGG_RATES.md** · `/market/*`
+Razorpay Route Linked Accounts, partial line refunds, disputes UI, image object storage.

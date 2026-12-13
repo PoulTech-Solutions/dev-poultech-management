@@ -11,9 +11,13 @@ from app.db.models.market import (
 from app.db.models.marketplace import (
     MarketplaceCart,
     MarketplaceCartItem,
+    MarketplaceCheckout,
+    MarketplaceNotification,
     MarketplaceOrder,
     MarketplaceOrderItem,
+    MarketplacePayment,
     MarketplaceProduct,
+    MarketplaceSettlement,
 )
 from app.db.models.mitra import (
     MitraBillingSale,
@@ -59,9 +63,13 @@ __all__ = [
     'MarketSyncRun',
     'MarketplaceCart',
     'MarketplaceCartItem',
+    'MarketplaceCheckout',
+    'MarketplaceNotification',
     'MarketplaceOrder',
     'MarketplaceOrderItem',
+    'MarketplacePayment',
     'MarketplaceProduct',
+    'MarketplaceSettlement',
     'MitraBillingSale',
     'MitraDailyRecord',
     'MitraExpense',

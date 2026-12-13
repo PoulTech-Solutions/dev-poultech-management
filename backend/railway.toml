@@ -1,0 +1,14 @@
+# Railway: deploy from backend/ (Root Directory = backend)
+# Dashboard: New Project → GitHub repo → set root to backend
+
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+# api / worker / beat share this image; role via RAILWAY_SERVICE_ROLE (default api).
+# HTTP healthcheck is api-only — set path in Railway dashboard for the api service.
+# Worker/beat must NOT use /health/live (no uvicorn). Docker HEALTHCHECK skips them.
+startCommand = "sh scripts/railway_start.sh"
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 5
