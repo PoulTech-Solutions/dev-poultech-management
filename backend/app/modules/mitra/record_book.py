@@ -168,12 +168,15 @@ def _weeks_from_buckets(
 ) -> list[dict[str, Any]]:
     weeks_out: list[dict[str, Any]] = []
     running_mortality = 0
+    running_culls = 0
     for week_no in range(1, LAYER_CYCLE_WEEKS + 1):
         week_days = week_buckets.get(week_no)
         if not week_days:
             continue
         sum_mort = sum(int(d['mortality']) for d in week_days)
         running_mortality += sum_mort
+        sum_culls = sum(int(d['culls_removed']) for d in week_days if d.get('culls_removed') is not None)
+        running_culls += sum_culls
         sum_feed = sum(float(d['feed_kg'] or 0) for d in week_days)
         filled_egg_days = [d for d in week_days if d['filled'] and d.get('egg_numbers') is not None]
         sum_eggs = sum(int(d['egg_numbers'] or 0) for d in filled_egg_days)
@@ -206,7 +209,9 @@ def _weeks_from_buckets(
                 'footer': {
                     'ending_flock': ending_flock,
                     'total_mortality': sum_mort,
+                    'total_culls': sum_culls,
                     'cumulative_mortality': running_mortality,
+                    'cumulative_culls': running_culls,
                     'total_feed_kg': round(sum_feed, 4),
                     'avg_feed_per_bird_g': avg_fpb,
                     'total_egg_numbers': sum_eggs,

@@ -103,3 +103,34 @@ def compute_bill_amount(
     if money <= 0:
         raise ValueError('Amount must be greater than zero')
     return money
+
+
+def infer_bill_kind_from_sale(*, bill_kind: str | None, qty_unit: str, item: str | None) -> str:
+    """Guess stock kind for legacy rows missing bill_kind."""
+    kind = (bill_kind or '').strip().lower()
+    if kind in _KINDS:
+        return kind
+    qty_key = canonical_unit(qty_unit)
+    if qty_key in _EGG_QTY:
+        return 'eggs'
+    if qty_key == 'birds' and 'cull' in (item or '').lower():
+        return 'culls'
+    return ''
+
+
+def quantity_to_stock_units(*, kind: str, quantity: Decimal, qty_unit: str) -> int:
+    """Eggs or cull birds consumed from sellable stock for one bill line."""
+    bill_kind = kind.strip().lower()
+    qty_key = canonical_unit(qty_unit)
+    if bill_kind == 'eggs':
+        if qty_key not in _EGG_QTY:
+            raise ValueError('Invalid egg quantity unit')
+        eggs = quantity * Decimal(_EGG_QTY[qty_key])
+        return int(eggs.to_integral_value())
+    if bill_kind == 'culls':
+        if qty_key not in ('birds', 'kg'):
+            raise ValueError('Invalid culls quantity unit')
+        if qty_key == 'kg':
+            raise ValueError('Culls stock is tracked in birds; use per_bird billing for now')
+        return int(quantity.to_integral_value())
+    return 0

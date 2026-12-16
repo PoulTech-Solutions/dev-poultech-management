@@ -105,10 +105,12 @@ async def test_admin_dashboard_sees_all_owners_farms_and_sales(
                 'invoice_no': 'ADM-B1',
                 'sale_date': '2026-05-02',
                 'buyer': 'Buyer B',
-                'item': 'Eggs',
+                'item': 'Litter',
                 'quantity': '5',
-                'qty_unit': 'tray',
+                'qty_unit': 'bag',
                 'rate_inr': '200',
+                'bill_kind': 'litter',
+                'rate_unit': 'per_bag',
             }
         ],
     )

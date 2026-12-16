@@ -9,6 +9,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.mitra import (
+    MitraBillingCustomer,
     MitraBillingSale,
     MitraDailyRecord,
     MitraExpense,
@@ -17,6 +18,7 @@ from app.db.models.mitra import (
     MitraGstRateSlab,
     MitraHatcheryBatch,
     MitraUnitBillingSettings,
+    MitraUnitInventory,
 )
 from app.db.models.profile import UserProfile
 from app.db.models.users import User
@@ -324,6 +326,16 @@ class MitraRepository:
         )
         return list((await self.db.execute(stmt)).scalars().all()), total
 
+    async def list_billing_sales_by_invoice(
+        self, unit_id: uuid.UUID, invoice_no: str
+    ) -> list[MitraBillingSale]:
+        stmt = (
+            select(MitraBillingSale)
+            .where(MitraBillingSale.unit_id == unit_id, MitraBillingSale.invoice_no == invoice_no)
+            .order_by(MitraBillingSale.created_at.asc())
+        )
+        return list((await self.db.execute(stmt)).scalars().all())
+
     async def get_billing_sale(self, unit_id: uuid.UUID, sale_id: uuid.UUID) -> MitraBillingSale | None:
         stmt = select(MitraBillingSale).where(
             MitraBillingSale.id == sale_id, MitraBillingSale.unit_id == unit_id
@@ -337,6 +349,63 @@ class MitraRepository:
         return (await self.db.execute(stmt)).scalar_one_or_none()
 
     async def add_billing_sale(self, row: MitraBillingSale) -> MitraBillingSale:
+        self.db.add(row)
+        await self.db.flush()
+        return row
+
+    async def list_all_billing_sales_for_unit(self, unit_id: uuid.UUID) -> list[MitraBillingSale]:
+        stmt = (
+            select(MitraBillingSale)
+            .where(MitraBillingSale.unit_id == unit_id)
+            .order_by(MitraBillingSale.sale_date.asc(), MitraBillingSale.created_at.asc())
+        )
+        return list((await self.db.execute(stmt)).scalars().all())
+
+    async def get_unit_inventory(self, unit_id: uuid.UUID) -> MitraUnitInventory | None:
+        stmt = select(MitraUnitInventory).where(MitraUnitInventory.unit_id == unit_id)
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def upsert_unit_inventory(self, row: MitraUnitInventory) -> MitraUnitInventory:
+        from datetime import UTC, datetime
+
+        row.updated_at = datetime.now(UTC)
+        existing = await self.get_unit_inventory(row.unit_id)
+        if existing is None:
+            self.db.add(row)
+            await self.db.flush()
+            return row
+        existing.culls_stock = row.culls_stock
+        existing.eggs_available = row.eggs_available
+        existing.eggs_lifetime = row.eggs_lifetime
+        existing.breakage_cumulative = row.breakage_cumulative
+        existing.updated_at = row.updated_at
+        await self.db.flush()
+        return existing
+
+    async def list_billing_customers(
+        self, owner_user_id: uuid.UUID, *, q: str | None = None, limit: int = 20
+    ) -> list[MitraBillingCustomer]:
+        filters = [MitraBillingCustomer.owner_user_id == owner_user_id]
+        if q:
+            filters.append(MitraBillingCustomer.name.ilike(f'%{q.strip()}%'))
+        stmt = (
+            select(MitraBillingCustomer)
+            .where(*filters)
+            .order_by(MitraBillingCustomer.name.asc())
+            .limit(limit)
+        )
+        return list((await self.db.execute(stmt)).scalars().all())
+
+    async def get_billing_customer(
+        self, owner_user_id: uuid.UUID, customer_id: uuid.UUID
+    ) -> MitraBillingCustomer | None:
+        stmt = select(MitraBillingCustomer).where(
+            MitraBillingCustomer.id == customer_id,
+            MitraBillingCustomer.owner_user_id == owner_user_id,
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def add_billing_customer(self, row: MitraBillingCustomer) -> MitraBillingCustomer:
         self.db.add(row)
         await self.db.flush()
         return row

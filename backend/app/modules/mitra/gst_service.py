@@ -219,7 +219,9 @@ class MitraGstMixin:
                 'Bill of supply cannot include GST tax; use tax_invoice or adjust rate',
                 code='mitra_gst_invoice_kind_invalid',
             )
-        grand = totals.grand_total_inr
+        addons = Decimal(str(payload.hamali_inr)) + Decimal(str(payload.transport_inr))
+        addons = addons.quantize(Decimal('0.01'))
+        grand = totals.grand_total_inr + addons
         received = payload.received_inr if payload.received_inr is not None else grand
         balance = payload.balance_inr if payload.balance_inr is not None else grand - received
 

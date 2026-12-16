@@ -40,6 +40,13 @@ async def test_billing_expense_profit_export(client: AsyncClient, seeded) -> Non
     assert sale.status_code == 201, sale.text
     assert Decimal(sale.json()['amount_inr']) == Decimal('15000.00')
 
+    eggs_stock = await client.put(
+        f'/api/v1/mitra/units/{unit_id}/daily-records',
+        headers=bearer(tokens),
+        json={'record_date': '2026-04-01', 'data': {'good_eggs': 100}},
+    )
+    assert eggs_stock.status_code == 200, eggs_stock.text
+
     # Same invoice_no = another line item on the same bill (multi-item invoice).
     line2 = await client.post(
         f'/api/v1/mitra/units/{unit_id}/billing',
@@ -52,6 +59,8 @@ async def test_billing_expense_profit_export(client: AsyncClient, seeded) -> Non
             'quantity': '1',
             'qty_unit': 'tray',
             'rate_inr': '100',
+            'bill_kind': 'eggs',
+            'rate_unit': 'per_tray',
         },
     )
     assert line2.status_code == 201, line2.text
@@ -132,6 +141,13 @@ async def test_owner_dashboard_all_farms_and_sales(client: AsyncClient, seeded) 
     )
     assert sale_a.status_code == 201, sale_a.text
 
+    stock_b = await client.put(
+        f'/api/v1/mitra/units/{id_b}/daily-records',
+        headers=headers,
+        json={'record_date': '2026-05-02', 'data': {'good_eggs': 200}},
+    )
+    assert stock_b.status_code == 200, stock_b.text
+
     sale_b = await client.post(
         f'/api/v1/mitra/units/{id_b}/billing',
         headers=headers,
@@ -143,6 +159,8 @@ async def test_owner_dashboard_all_farms_and_sales(client: AsyncClient, seeded) 
             'quantity': '5',
             'qty_unit': 'tray',
             'rate_inr': '200',
+            'bill_kind': 'eggs',
+            'rate_unit': 'per_tray',
         },
     )
     assert sale_b.status_code == 201, sale_b.text

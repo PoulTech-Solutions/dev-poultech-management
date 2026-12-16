@@ -48,6 +48,11 @@ class BillingSaleCreateRequest(_Strict):
     bill_kind: str | None = Field(default=None, max_length=16)
     rate_unit: str | None = Field(default=None, max_length=32)
     seller_gstin: str | None = None
+    hamali_inr: Decimal = Field(default=Decimal('0'), ge=0)
+    transport_inr: Decimal = Field(default=Decimal('0'), ge=0)
+    party_contact_phone: str | None = Field(default=None, max_length=20)
+    party_address: str | None = Field(default=None, max_length=500)
+    party_email: str | None = Field(default=None, max_length=254)
 
     @field_validator('pay_mode')
     @classmethod
@@ -185,8 +190,16 @@ class BillingSaleResponse(BaseModel):
     sgst_inr: Decimal
     igst_inr: Decimal
     total_tax_inr: Decimal
+    bill_kind: str | None = None
+    hamali_inr: Decimal = Decimal('0')
+    transport_inr: Decimal = Decimal('0')
+    voided_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class BillingInvoiceVoidRequest(_Strict):
+    invoice_no: str = Field(min_length=1, max_length=64)
 
 
 class BillingSaleListResponse(BaseModel):

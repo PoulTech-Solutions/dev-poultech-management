@@ -11,6 +11,7 @@ from app.core.rate_limit import limit
 from app.db.session import get_db
 from app.modules.mitra.access import MitraDeleter, MitraReader, MitraWriter
 from app.modules.mitra.billing_schemas import (
+    BillingInvoiceVoidRequest,
     BillingSaleCreateRequest,
     BillingSaleListResponse,
     BillingSaleResponse,
@@ -32,6 +33,9 @@ from app.modules.mitra.gst_schemas import (
     UnitBillingSettingsUpsert,
 )
 from app.modules.mitra.schemas import (
+    BillingCustomerCreateRequest,
+    BillingCustomerListResponse,
+    BillingCustomerResponse,
     DailyRecordListResponse,
     DailyRecordResponse,
     DailyRecordUpsertRequest,
@@ -52,6 +56,7 @@ from app.modules.mitra.schemas import (
     HatcheryBatchUpsertRequest,
     RecordBookResponse,
     ShedCreateRequest,
+    UnitBillingInventoryResponse,
 )
 from app.modules.mitra.service import MitraService
 
@@ -411,6 +416,40 @@ async def create_billing(
     unit_id: uuid.UUID, payload: BillingSaleCreateRequest, user: MitraWriter, mitra: MitraS
 ) -> BillingSaleResponse:
     return await mitra.create_billing_sale(user.user_id, unit_id, payload)
+
+
+@router.get('/units/{unit_id}/billing-inventory', dependencies=MitraReadLimit)
+async def get_billing_inventory(
+    unit_id: uuid.UUID, user: MitraReader, mitra: MitraS
+) -> UnitBillingInventoryResponse:
+    return await mitra.get_billing_inventory(user.user_id, unit_id)
+
+
+@router.get('/billing-customers', dependencies=MitraReadLimit)
+async def list_billing_customers(
+    user: MitraReader,
+    mitra: MitraS,
+    q: str | None = Query(default=None, max_length=200),
+    limit: int = Query(default=20, ge=1, le=100),
+) -> BillingCustomerListResponse:
+    return await mitra.list_billing_customers(user.user_id, q=q, limit=limit)
+
+
+@router.post('/billing-customers', status_code=201, dependencies=MitraWriteLimit)
+async def create_billing_customer(
+    payload: BillingCustomerCreateRequest, user: MitraWriter, mitra: MitraS
+) -> BillingCustomerResponse:
+    return await mitra.create_billing_customer(user.user_id, payload)
+
+
+@router.post('/units/{unit_id}/billing/void', dependencies=MitraWriteLimit)
+async def void_billing_invoice(
+    unit_id: uuid.UUID,
+    payload: BillingInvoiceVoidRequest,
+    user: MitraWriter,
+    mitra: MitraS,
+) -> BillingSaleListResponse:
+    return await mitra.void_billing_invoice(user.user_id, unit_id, payload.invoice_no)
 
 
 @router.patch('/units/{unit_id}/billing/{sale_id}', dependencies=MitraWriteLimit)
