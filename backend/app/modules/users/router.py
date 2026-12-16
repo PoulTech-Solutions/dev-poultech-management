@@ -109,6 +109,9 @@ async def delete_me(
     message = await users.delete_self(user, payload)
     response = JSONResponse({'message': message})
     response.delete_cookie(
-        settings.refresh_cookie_name, path='/api/v1/auth', samesite=settings.refresh_cookie_samesite
+        settings.refresh_cookie_name,
+        path='/api/v1/auth',
+        secure=settings.is_prod or settings.refresh_cookie_samesite == 'none',
+        samesite=settings.refresh_cookie_samesite,
     )
     return response

@@ -20,6 +20,7 @@ from app.db.models.mitra import (
 )
 from app.db.models.profile import UserProfile
 from app.db.models.users import User
+from app.modules.mitra.record_book import compute_live_birds
 
 _MITRA_UNIT_CAP_LOCK_NS = 'mitra_unit_cap'
 
@@ -613,7 +614,6 @@ class MitraRepository:
             ).scalars().all()
             cum_mort = 0
             eggs_total = 0
-            last_closing: int | None = None
             last_age: int | None = None
             for row in rows:
                 data = row.data or {}
@@ -625,16 +625,12 @@ class MitraRepository:
                 if eggs is not None:
                     with contextlib.suppress(TypeError, ValueError):
                         eggs_total += int(eggs)
-                closing = data.get('closing_birds')
-                if closing is not None:
-                    with contextlib.suppress(TypeError, ValueError):
-                        last_closing = int(closing)
                 age = data.get('age_days')
                 if age is not None:
                     with contextlib.suppress(TypeError, ValueError):
                         last_age = int(age)
             chicks = unit.birds_placed
-            flock = int(chicks or 0) if last_closing is None else last_closing
+            flock = compute_live_birds(unit, list(rows))
             age_days = last_age
             if age_days is None and unit.hatch_date is not None:
                 age_days = max(0, (today - unit.hatch_date).days + 1)

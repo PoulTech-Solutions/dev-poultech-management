@@ -104,6 +104,9 @@ class CheckoutRequest(BaseModel):
 
 class CheckoutResponse(BaseModel):
     order_id: uuid.UUID
+    checkout_id: uuid.UUID | None = None
+    order_ids: list[uuid.UUID] = Field(default_factory=list)
+    payment_status: str = 'pending'
     total_paise: int
     currency: str
     razorpay_order_id: str
@@ -120,7 +123,7 @@ class CheckoutVerifyRequest(BaseModel):
     razorpay_payment_id: str = Field(min_length=4, max_length=120)
     razorpay_order_id: str | None = None
     razorpay_signature: str | None = None
-    payment_method: Literal['upi', 'card', 'netbanking'] = 'upi'
+    payment_method: Literal['upi', 'card', 'netbanking', 'cod'] = 'upi'
 
 
 class OrderItemResponse(BaseModel):
@@ -151,6 +154,9 @@ class OrderResponse(BaseModel):
     total: float
     payment_id: str | None = None
     payment_method: str | None = None
+    checkout_id: uuid.UUID | None = None
+    seller_user_id: uuid.UUID | None = None
+    payment_status: str | None = None
 
 
 class OrderListResponse(BaseModel):
@@ -159,4 +165,46 @@ class OrderListResponse(BaseModel):
 
 
 class SellerOrderStatusRequest(BaseModel):
-    status: Literal['confirmed', 'delivered']
+    status: Literal['accepted', 'confirmed', 'shipped', 'delivered']
+
+
+class SettlementResponse(BaseModel):
+    id: uuid.UUID
+    order_id: uuid.UUID
+    seller_user_id: uuid.UUID
+    gross: float
+    fee: float
+    net: float
+    status: str
+    hold_until: datetime | None = None
+    paid_at: datetime | None = None
+    notes: str | None = None
+
+
+class SettlementListResponse(BaseModel):
+    items: list[SettlementResponse]
+    total: int
+
+
+class SettlementMarkPaidRequest(BaseModel):
+    notes: str | None = Field(default=None, max_length=500)
+
+
+class NotificationResponse(BaseModel):
+    id: uuid.UUID
+    type: str
+    title: str
+    body: str
+    order_id: uuid.UUID | None = None
+    read_at: datetime | None = None
+    created_at: datetime
+
+
+class NotificationListResponse(BaseModel):
+    items: list[NotificationResponse]
+    total: int
+    unread_count: int
+
+
+class RefundRequest(BaseModel):
+    reason: str = Field(default='', max_length=500)

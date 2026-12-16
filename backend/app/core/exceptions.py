@@ -96,6 +96,14 @@ _CONSTRAINT_MESSAGES = {
         'idempotency_key',
         'Checkout already started with this key',
     ),
+    'uq_marketplace_checkouts_idempotency': (
+        'idempotency_key',
+        'Checkout already started with this key',
+    ),
+    'uq_marketplace_settlements_order_seller': (
+        'order_id',
+        'Settlement already exists for this seller order',
+    ),
     'uq_platform_payments_gateway': ('gateway_payment_id', 'Payment already recorded'),
     'uq_platform_coupons_code': ('code', 'Coupon code already exists'),
     'uq_platform_plans_code_version': ('code', 'Plan version already exists'),

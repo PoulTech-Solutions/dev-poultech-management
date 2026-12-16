@@ -992,12 +992,14 @@ class AuthService:
         response = JSONResponse(body, status_code=status_code)
         if issued.refresh_token:
             max_age = issued.cookie_max_age or (self._s.refresh_token_days * 86400)
+            # Browsers require Secure when SameSite=None (common for cross-site SPA + API).
+            secure = self._s.is_prod or self._s.refresh_cookie_samesite == 'none'
             response.set_cookie(
                 self._s.refresh_cookie_name,
                 issued.refresh_token,
                 max_age=max_age,
                 httponly=True,
-                secure=self._s.is_prod,
+                secure=secure,
                 samesite=self._s.refresh_cookie_samesite,
                 path='/api/v1/auth',
             )

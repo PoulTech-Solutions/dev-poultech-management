@@ -70,6 +70,11 @@ def _num(data: dict[str, Any], key: str, default: float | int = 0) -> float:
         return float(default)
 
 
+def removed_birds(data: dict[str, Any]) -> int:
+    """Birds that left the flock on a day: deaths plus culls."""
+    return int(_num(data, 'mortality')) + int(_num(data, 'culls_removed'))
+
+
 def feed_per_bird_g(feed_kg: float, flock: int) -> float:
     if flock <= 0 or feed_kg <= 0:
         return 0.0
@@ -117,13 +122,14 @@ def _build_day_row(
     feed_kg = _num(data, 'feed_kg')
     egg_numbers = int(_num(data, 'egg_numbers')) if data.get('egg_numbers') is not None else None
     egg_trays = _num(data, 'egg_trays') if data.get('egg_trays') is not None else None
-    if data.get('feed_g_per_bird') is not None:
-        fpb = _num(data, 'feed_g_per_bird')
+    # Ratios follow the computed flock; stored copies may date from a wrong flock size.
+    fpb = feed_per_bird_g(feed_kg, opening) if feed_kg > 0 else _num(data, 'feed_g_per_bird')
+    if egg_numbers:
+        lp = lay_percent(float(egg_numbers), opening)
+    elif data.get('lay_percent') is not None:
+        lp = _num(data, 'lay_percent')
     else:
-        fpb = feed_per_bird_g(feed_kg, opening)
-    lp = _num(data, 'lay_percent') if data.get('lay_percent') is not None else (
-        lay_percent(float(egg_numbers or 0), opening) if egg_numbers is not None else None
-    )
+        lp = 0.0 if egg_numbers is not None else None
     rec_date = record_date_for_age(hatch, age)
     return {
         'record_date': rec_date.isoformat(),
@@ -219,24 +225,14 @@ def _weeks_from_buckets(
 
 
 def compute_live_birds(unit: MitraFarmUnit, daily_rows: list[MitraDailyRecord]) -> int:
-    if unit.hatch_date is None:
-        return hen_housed_from_unit(unit)
     hen = hen_housed_from_unit(unit)
     hatch = unit.hatch_date
-    by_date = daily_by_date(daily_rows)
-    prev_closing = hen
-    for age in range(1, LAYER_CYCLE_DAYS + 1):
-        rec_date = record_date_for_age(hatch, age)
-        saved = by_date.get(rec_date)
-        data = (saved.data or {}) if saved else {}
-        mortality = int(_num(data, 'mortality'))
-        opening = int(_num(data, 'opening_birds')) if data.get('opening_birds') is not None else prev_closing
-        if opening <= 0 and age == 1:
-            opening = hen
-        elif opening <= 0:
-            opening = prev_closing
-        prev_closing = max(0, opening - mortality)
-    return prev_closing
+    if hatch is None:
+        counted = daily_rows
+    else:
+        last = record_date_for_age(hatch, LAYER_CYCLE_DAYS)
+        counted = [row for row in daily_rows if hatch <= row.record_date <= last]
+    return max(0, hen - sum(removed_birds(row.data or {}) for row in counted))
 
 
 def build_record_book(
@@ -301,12 +297,9 @@ def build_record_book(
         saved = by_date.get(rec_date)
         data = (saved.data or {}) if saved else {}
         mortality = int(_num(data, 'mortality'))
-        opening = int(_num(data, 'opening_birds')) if data.get('opening_birds') is not None else prev_closing
-        if opening <= 0 and age == 1:
-            opening = hen
-        elif opening <= 0:
-            opening = prev_closing
-        closing = max(0, opening - mortality)
+        # Always carried forward. A stored opening_birds is only a snapshot from save time.
+        opening = prev_closing
+        closing = max(0, opening - removed_birds(data))
         prev_closing = closing
         row = _build_day_row(
             hatch=hatch,

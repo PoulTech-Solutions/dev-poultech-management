@@ -124,7 +124,8 @@ def _coerce_daily_numbers(raw: dict[str, Any], parsed: dict[str, Any]) -> dict[s
     if opening is not None and parsed['mortality'] > int(opening):
         raise ValueError('Mortality cannot be greater than flock size')
     if opening is not None:
-        parsed['closing_birds'] = max(0, int(opening) - parsed['mortality'])
+        removed = parsed['mortality'] + int(parsed.get('culls_removed') or 0)
+        parsed['closing_birds'] = max(0, int(opening) - removed)
     return parsed
 
 
