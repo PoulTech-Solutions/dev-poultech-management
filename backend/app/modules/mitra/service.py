@@ -23,6 +23,7 @@ from app.modules.mitra.flock_setup import (
     normalize_layer_flock_setup,
 )
 from app.modules.mitra.gst_service import MitraGstMixin
+from app.modules.mitra.inventory_service import MitraInventoryMixin
 from app.modules.mitra.record_book import (
     RECORD_BOOK_MAX_DAY_SPAN,
     build_record_book,
@@ -61,7 +62,7 @@ def _record_validation_error(exc: ValidationError, *, hatchery: bool = False) ->
     return AppError(msg, code='mitra_record_invalid', details=exc.errors())
 
 
-class MitraService(MitraBillingMixin, MitraGstMixin):
+class MitraService(MitraBillingMixin, MitraInventoryMixin, MitraGstMixin):
     def __init__(self, db: AsyncSession) -> None:
         self._db = db
         self._repo = MitraRepository(db)
@@ -309,7 +310,7 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
         day_from: int = 1,
         day_to: int = 714,
     ) -> RecordBookResponse:
-        unit = await self._require_unit(owner_user_id, unit_id)
+        unit = await self._require_unit_or_trashed(owner_user_id, unit_id)
         if farm_id is not None and unit.farm_id != farm_id:
             raise NotFoundError('Farm not found', code='mitra_farm_not_found')
         farm = await self._require_farm(owner_user_id, unit.farm_id)
@@ -479,7 +480,7 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
         limit: int,
         offset: int,
     ) -> DailyRecordListResponse:
-        unit = await self._require_unit(owner_user_id, unit_id)
+        unit = await self._require_unit_or_trashed(owner_user_id, unit_id)
         self._require_daily_type(unit)
         self._validate_date_range(from_date, to_date)
         rows, total = await self._repo.list_daily_records(
@@ -512,6 +513,7 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
         else:
             existing.data = clean
             row = existing
+        await self.sync_unit_inventory(unit)
         await self._db.commit()
         await self._db.refresh(row)
         await drop_export_cache(owner_user_id, unit.id)
@@ -552,6 +554,7 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
                 )
         row.record_date = payload.record_date
         row.data = clean
+        await self.sync_unit_inventory(unit)
         await self._db.commit()
         await self._db.refresh(row)
         await drop_export_cache(owner_user_id, unit.id)
@@ -572,6 +575,7 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
         if row is None:
             raise NotFoundError('Record not found', code='mitra_record_not_found')
         await self._repo.delete_daily(row)
+        await self.sync_unit_inventory(unit)
         await self._db.commit()
         await drop_export_cache(owner_user_id, unit.id)
         log.info(
@@ -677,6 +681,17 @@ class MitraService(MitraBillingMixin, MitraGstMixin):
 
     async def _require_unit(self, owner_user_id: uuid.UUID, unit_id: uuid.UUID) -> MitraFarmUnit:
         unit = await self._repo.get_unit_for_owner(owner_user_id, unit_id)
+        if unit is None:
+            raise NotFoundError('Farm or shed not found', code='mitra_unit_not_found')
+        return unit
+
+    async def _require_unit_or_trashed(
+        self, owner_user_id: uuid.UUID, unit_id: uuid.UUID
+    ) -> MitraFarmUnit:
+        """Active or soft-deleted shed — for read-only export before purge."""
+        unit = await self._repo.get_unit_for_owner(owner_user_id, unit_id)
+        if unit is None:
+            unit = await self._repo.get_trashed_unit(owner_user_id, unit_id)
         if unit is None:
             raise NotFoundError('Farm or shed not found', code='mitra_unit_not_found')
         return unit

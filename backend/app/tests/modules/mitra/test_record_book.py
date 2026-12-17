@@ -123,9 +123,13 @@ def test_week_footer_ecm_only_week_one_and_cumulative() -> None:
     week18 = book['weeks'][17]
     assert week1['ecm'] == 7.0
     assert week1['cumulative_mortality'] == 7
+    assert week1['total_culls'] == 0
+    assert week1['cumulative_culls'] == 0
     assert week1['hhe_percent'] is None
     assert week1['std_prod_percent'] == 0.0
     assert week2['cumulative_mortality'] == 10
+    assert week2['total_culls'] == 0
+    assert week2['cumulative_culls'] == 0
     assert week2['ecm'] == 0.0
     assert week18['week_no'] == 18
     assert week18['phase_id'] == 'pre_layer_phase1'
@@ -174,3 +178,5 @@ def test_empty_hatch_returns_no_days() -> None:
         daily_rows=[],
     )
     assert book['days'] == []
+
+

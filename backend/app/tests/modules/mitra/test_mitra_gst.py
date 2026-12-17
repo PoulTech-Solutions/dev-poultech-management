@@ -126,6 +126,13 @@ async def test_mitra_gst_optional_without_registration(client: AsyncClient, seed
     unit = await client.post('/api/v1/mitra/units', headers=bearer(tokens), json=_UNIT)
     unit_id = unit.json()['id']
 
+    stock = await client.put(
+        f'/api/v1/mitra/units/{unit_id}/daily-records',
+        headers=bearer(tokens),
+        json={'record_date': '2026-05-03', 'data': {'good_eggs': 400}},
+    )
+    assert stock.status_code == 200, stock.text
+
     sale = await client.post(
         f'/api/v1/mitra/units/{unit_id}/billing',
         headers=bearer(tokens),
@@ -137,6 +144,8 @@ async def test_mitra_gst_optional_without_registration(client: AsyncClient, seed
             'quantity': '10',
             'qty_unit': 'tray',
             'rate_inr': '50',
+            'bill_kind': 'eggs',
+            'rate_unit': 'per_tray',
         },
     )
     assert sale.status_code == 201, sale.text

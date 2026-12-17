@@ -53,6 +53,12 @@ class ProfileResponse(BaseModel):
     last_login_at: str | None
     permissions: list[str] = Field(default_factory=list)
     mitra_purchased: bool = True
+    payment_account_holder: str | None = None
+    payment_bank_name: str | None = None
+    payment_account_number: str | None = None
+    payment_ifsc: str | None = None
+    payment_upi_id: str | None = None
+    payment_details_complete: bool = False
 
 
 class ProfileUpdateRequest(_StrictModel):
@@ -76,6 +82,11 @@ class ProfileUpdateRequest(_StrictModel):
     preferred_language: str | None = None
     region: str | None = Field(default=None, max_length=100)
     market_preferred_zone: str | None = Field(default=None, max_length=120)
+    payment_account_holder: str | None = Field(default=None, max_length=120)
+    payment_bank_name: str | None = Field(default=None, max_length=120)
+    payment_account_number: str | None = Field(default=None, max_length=34)
+    payment_ifsc: str | None = Field(default=None, max_length=11)
+    payment_upi_id: str | None = Field(default=None, max_length=100)
 
     @field_validator('first_name')
     @classmethod
@@ -112,11 +123,41 @@ class ProfileUpdateRequest(_StrictModel):
         return v
 
     @field_validator(
-        'district', 'state', 'tehsil', 'region', 'village_city', 'address_line1', 'address_line2'
+        'district',
+        'state',
+        'tehsil',
+        'region',
+        'village_city',
+        'address_line1',
+        'address_line2',
+        'payment_account_holder',
+        'payment_bank_name',
+        'payment_account_number',
+        'payment_upi_id',
     )
     @classmethod
     def _trim(cls, v: str | None) -> str | None:
         return v.strip() if v else v
+
+    @field_validator('payment_ifsc')
+    @classmethod
+    def _ifsc(cls, v: str | None) -> str | None:
+        if not v:
+            return None
+        key = v.strip().upper()
+        if len(key) != 11:
+            raise ValueError('IFSC must be 11 characters')
+        return key
+
+    @field_validator('payment_account_number')
+    @classmethod
+    def _acct(cls, v: str | None) -> str | None:
+        if not v:
+            return None
+        digits = ''.join(ch for ch in v if ch.isdigit())
+        if not digits or len(digits) > 18:
+            raise ValueError('Account number must be 1-18 digits')
+        return digits
 
 
 class EmailChangeStartRequest(_StrictModel):

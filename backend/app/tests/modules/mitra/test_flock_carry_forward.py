@@ -82,3 +82,23 @@ def test_culls_reduce_the_flock() -> None:
     assert days[16]['opening_birds'] == PLACEMENT - 18
     assert book['weeks'][2]['footer']['ending_flock'] == PLACEMENT - 18
     assert book['live_birds'] == compute_live_birds(unit, rows) == PLACEMENT - 18
+    w1 = book['weeks'][0]['footer']
+    assert w1['total_culls'] == 5
+    assert w1['cumulative_culls'] == 5
+    w3 = next(w for w in book['weeks'] if w['week_no'] == 3)
+    assert w3['footer']['total_culls'] == 2
+    assert w3['footer']['cumulative_culls'] == 7
+
+
+def test_week_footer_tracks_culls_totals() -> None:
+    unit = _unit()
+    rows = [
+        _row(unit, 1, mortality=10, culls_removed=10),
+        _row(unit, 8, mortality=0, culls_removed=5),
+    ]
+    book = _book(unit, rows)
+    w1, w2 = book['weeks'][0]['footer'], book['weeks'][1]['footer']
+    assert w1['total_culls'] == 10
+    assert w1['cumulative_culls'] == 10
+    assert w2['total_culls'] == 5
+    assert w2['cumulative_culls'] == 15

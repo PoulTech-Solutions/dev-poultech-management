@@ -167,7 +167,10 @@ class MarketplaceOrder(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __table_args__ = (
         UniqueConstraint('idempotency_key', name='uq_marketplace_orders_idempotency'),
         CheckConstraint(
-            "status IN ('pending_payment','paid','accepted','shipped','delivered','completed','cancelled','refunded')",
+            "status IN ("
+            "'pending_payment','paid','accepted','shipped','delivered',"
+            "'completed','cancelled','refunded'"
+            ")",
             name='ck_marketplace_orders_status',
         ),
         CheckConstraint('subtotal_paise >= 0', name='ck_marketplace_orders_subtotal'),

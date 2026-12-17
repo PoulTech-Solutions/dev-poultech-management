@@ -23,6 +23,8 @@ EXPECTED_TABLES = {
     'geo_pincodes',
     'geo_offices',
     'mitra_billing_sales',
+    'mitra_unit_inventory',
+    'mitra_billing_customers',
     'mitra_gst_rate_slabs',
     'mitra_unit_billing_settings',
     'mitra_expenses',

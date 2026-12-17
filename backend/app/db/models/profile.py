@@ -51,6 +51,12 @@ class UserProfile(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         Boolean, default=True, server_default=text('true'), nullable=False
     )
 
+    payment_account_holder: Mapped[str | None] = mapped_column(String(120))
+    payment_bank_name: Mapped[str | None] = mapped_column(String(120))
+    payment_account_number: Mapped[str | None] = mapped_column(String(34))
+    payment_ifsc: Mapped[str | None] = mapped_column(String(11))
+    payment_upi_id: Mapped[str | None] = mapped_column(String(100))
+
     @property
     def has_required_fields(self) -> bool:
         """Minimum fields collected at signup (name + Indian mobile)."""

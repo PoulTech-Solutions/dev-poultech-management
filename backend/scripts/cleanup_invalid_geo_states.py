@@ -40,7 +40,7 @@ async def _run() -> int:
             await redis.delete(key)
             cleared += 1
         print(f'Cleared {cleared} geo catalog cache key(s)')
-    except Exception as exc:  # noqa: BLE001
+    except OSError as exc:
         print(f'cache clear skipped: {exc}', file=sys.stderr)
     return 0
 

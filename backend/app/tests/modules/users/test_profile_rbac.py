@@ -53,6 +53,29 @@ async def test_update_profile_persists_normalised_values(client, seeded):
     assert body['is_phone_verified'] is False
 
 
+async def test_payment_details_on_profile(client, seeded):
+    account = await register_and_verify(client)
+    tokens = await login(client, account['email'])
+
+    me = await client.get('/api/v1/me', headers=bearer(tokens))
+    assert me.status_code == 200
+    assert me.json()['payment_details_complete'] is False
+
+    saved = await client.patch(
+        '/api/v1/me/profile',
+        headers=bearer(tokens),
+        json={
+            'payment_account_holder': 'Sai Farms',
+            'payment_upi_id': 'sai@upi',
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    body = saved.json()
+    assert body['payment_account_holder'] == 'Sai Farms'
+    assert body['payment_upi_id'] == 'sai@upi'
+    assert body['payment_details_complete'] is True
+
+
 async def test_profile_rejects_bad_india_input(client, seeded):
     account = await register_and_verify(client)
     tokens = await login(client, account['email'])

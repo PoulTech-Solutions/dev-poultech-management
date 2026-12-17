@@ -216,6 +216,7 @@ class FarmUnitResponse(BaseModel):
 class RecordBookWeekFooter(BaseModel):
     ending_flock: int
     total_mortality: int
+    total_culls: int = 0
     total_feed_kg: float
     avg_feed_per_bird_g: float
     total_egg_numbers: int
@@ -223,11 +224,42 @@ class RecordBookWeekFooter(BaseModel):
     hhp_percent: float
     ecm: float
     cumulative_mortality: int = 0
+    cumulative_culls: int = 0
     hhe_percent: float | None = None
     actual_prod_percent: float | None = None
     std_feed_g: float
     std_bwt_g: float
     std_prod_percent: float
+
+
+class UnitBillingInventoryResponse(BaseModel):
+    unit_id: uuid.UUID
+    culls_stock: int = 0
+    eggs_available: int = 0
+
+
+class BillingCustomerResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    contact_phone: str | None = None
+    address: str | None = None
+    email: str | None = None
+
+
+class BillingCustomerCreateRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+
+    name: str = Field(min_length=1, max_length=200)
+    contact_phone: str | None = Field(default=None, max_length=20)
+    address: str | None = Field(default=None, max_length=500)
+    email: str | None = Field(default=None, max_length=254)
+
+
+class BillingCustomerListResponse(BaseModel):
+    items: list[BillingCustomerResponse]
+    total: int
 
 
 class RecordBookWeekBlock(BaseModel):

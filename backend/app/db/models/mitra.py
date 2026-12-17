@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import uuid
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
     CheckConstraint,
     Date,
+    DateTime,
     ForeignKey,
     Index,
+    Integer,
     Numeric,
     String,
     Text,
@@ -189,6 +191,10 @@ class MitraBillingSale(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     sgst_inr: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, server_default='0')
     igst_inr: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, server_default='0')
     total_tax_inr: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, server_default='0')
+    bill_kind: Mapped[str | None] = mapped_column(String(16))
+    hamali_inr: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, server_default='0')
+    transport_inr: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, server_default='0')
+    voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         # Same invoice_no may appear on multiple rows (one row = one line item).
@@ -202,10 +208,51 @@ class MitraBillingSale(Base, UUIDPrimaryKeyMixin, TimestampMixin):
             name='ck_mitra_billing_supply_type',
         ),
         Index('ix_mitra_billing_sales_unit_date', 'unit_id', 'sale_date'),
+        Index('ix_mitra_billing_sales_unit_voided', 'unit_id', 'voided_at'),
         CheckConstraint('amount_inr >= 0', name='ck_mitra_billing_amount_nonneg'),
         CheckConstraint('received_inr >= 0', name='ck_mitra_billing_received_nonneg'),
         CheckConstraint('balance_inr >= 0', name='ck_mitra_billing_balance_nonneg'),
+        CheckConstraint(
+            "bill_kind IS NULL OR bill_kind IN ('eggs','litter','culls','gunny')",
+            name='ck_mitra_billing_bill_kind',
+        ),
     )
+
+
+class MitraUnitInventory(Base):
+    __tablename__ = 'mitra_unit_inventory'
+
+    unit_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey('mitra_farm_units.id', ondelete='CASCADE'), primary_key=True
+    )
+    culls_stock: Mapped[int] = mapped_column(Integer, nullable=False, server_default='0')
+    eggs_available: Mapped[int] = mapped_column(Integer, nullable=False, server_default='0')
+    eggs_lifetime: Mapped[int] = mapped_column(Integer, nullable=False, server_default='0')
+    breakage_cumulative: Mapped[int] = mapped_column(Integer, nullable=False, server_default='0')
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text('now()')
+    )
+
+    __table_args__ = (
+        CheckConstraint('culls_stock >= 0', name='ck_mitra_unit_inventory_culls_nonneg'),
+        CheckConstraint('eggs_available >= 0', name='ck_mitra_unit_inventory_eggs_avail_nonneg'),
+        CheckConstraint('eggs_lifetime >= 0', name='ck_mitra_unit_inventory_eggs_life_nonneg'),
+        CheckConstraint('breakage_cumulative >= 0', name='ck_mitra_unit_inventory_breakage_nonneg'),
+    )
+
+
+class MitraBillingCustomer(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    __tablename__ = 'mitra_billing_customers'
+
+    owner_user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    contact_phone: Mapped[str | None] = mapped_column(String(20))
+    address: Mapped[str | None] = mapped_column(String(500))
+    email: Mapped[str | None] = mapped_column(String(254))
+
+    __table_args__ = (Index('ix_mitra_billing_customers_owner_name', 'owner_user_id', 'name'),)
 
 
 class MitraExpense(Base, UUIDPrimaryKeyMixin, TimestampMixin):

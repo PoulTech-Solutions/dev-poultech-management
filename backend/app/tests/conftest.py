@@ -48,6 +48,8 @@ _TABLES = (
     'staff_tasks',
     'staff_task_types',
     'mitra_billing_sales',
+    'mitra_unit_inventory',
+    'mitra_billing_customers',
     'mitra_gst_rate_slabs',
     'mitra_unit_billing_settings',
     'mitra_expenses',

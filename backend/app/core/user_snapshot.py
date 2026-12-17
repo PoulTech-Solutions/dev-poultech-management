@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.core.payment_profile import payment_snapshot_fields
 from app.db.models.users import User
 
 
@@ -37,6 +38,7 @@ def profile_snapshot(user: User) -> dict[str, Any]:
         'created_at': user.created_at.isoformat(),
         'last_login_at': user.last_login_at.isoformat() if user.last_login_at else None,
         'permissions': list(permission_codes(user)),
+        **payment_snapshot_fields(profile),
     }
 
 

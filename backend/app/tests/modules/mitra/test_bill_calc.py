@@ -3,7 +3,11 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
-from app.modules.mitra.bill_calc import compute_bill_amount
+from app.modules.mitra.bill_calc import (
+    compute_bill_amount,
+    infer_bill_kind_from_sale,
+    quantity_to_stock_units,
+)
 from app.modules.mitra.billing_schemas import BillingSaleCreateRequest
 
 
@@ -81,3 +85,18 @@ def test_create_request_stores_the_checked_amount() -> None:
 def test_create_request_rejects_a_wrong_amount() -> None:
     with pytest.raises(ValidationError):
         _sale(amount_inr='10')
+
+
+def test_quantity_to_stock_units_culls_birds() -> None:
+    assert quantity_to_stock_units(kind='culls', quantity=Decimal('4'), qty_unit='birds') == 4
+
+
+def test_quantity_to_stock_units_rejects_culls_kg_for_stock() -> None:
+    with pytest.raises(ValueError, match='birds'):
+        quantity_to_stock_units(kind='culls', quantity=Decimal('10'), qty_unit='kg')
+
+
+def test_infer_bill_kind_legacy_tray_and_culls_item() -> None:
+    assert infer_bill_kind_from_sale(bill_kind=None, qty_unit='tray', item='Eggs') == 'eggs'
+    assert infer_bill_kind_from_sale(bill_kind=None, qty_unit='birds', item='Layer culls') == 'culls'
+    assert infer_bill_kind_from_sale(bill_kind=None, qty_unit='birds', item='Broiler live') == ''

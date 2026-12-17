@@ -162,7 +162,7 @@ async def _clear_geo_catalog_cache() -> None:
             await redis.delete(key)
             removed += 1
         print(f'Cleared {removed} geo catalog cache key(s)', file=sys.stderr)
-    except Exception as exc:  # noqa: BLE001 - import must not fail only because cache clear failed
+    except OSError as exc:
         print(f'geo catalog cache clear skipped: {exc}', file=sys.stderr)
 
 
