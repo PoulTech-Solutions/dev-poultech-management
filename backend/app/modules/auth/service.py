@@ -177,12 +177,12 @@ class AuthService:
         if not self._s.otp_enabled:
             return
 
-        from app.tasks.email import deliver_otp_email_now, send_otp_email
+        from app.tasks.email import send_otp_email
 
-        # Console / EMAIL_INLINE: send in-process (no Celery worker needed).
-        if self._s.email_backend == 'console' or self._s.email_inline:
+        # Local console mode: print OTP in the API process (no Celery worker needed).
+        if self._s.email_backend == 'console':
             await asyncio.to_thread(
-                deliver_otp_email_now,
+                send_otp_email.run,
                 to=to,
                 subject=subject,
                 purpose=purpose,
