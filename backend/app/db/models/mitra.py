@@ -329,3 +329,39 @@ class MitraGstRateSlab(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         UniqueConstraint('owner_user_id', 'hsn_sac', name='uq_mitra_gst_slab_owner_hsn'),
         CheckConstraint('gst_rate_pct >= 0 AND gst_rate_pct <= 100', name='ck_mitra_gst_slab_rate'),
     )
+
+
+class MitraFeedFormula(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """Feed formula of one shed (raw materials + medicines) and its feed cost per kg.
+
+    A = raw_kg, B = medicine_kg, C = raw_value_inr, D = medicine_value_inr.
+    total_kg = A + B, total_value_inr = C + D, rate_per_kg_inr = (C + D) / (A + B).
+    A formula applies from ``effective_from`` until the next one for the same shed.
+    """
+
+    __tablename__ = 'mitra_feed_formulas'
+
+    owner_user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True
+    )
+    unit_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey('mitra_farm_units.id', ondelete='CASCADE'), nullable=False, index=True
+    )
+    effective_from: Mapped[date] = mapped_column(Date(), nullable=False)
+    name: Mapped[str | None] = mapped_column(String(120))
+    raw_materials: Mapped[list] = mapped_column(JSONB, nullable=False)
+    medicines: Mapped[list] = mapped_column(JSONB, nullable=False)
+    raw_kg: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
+    medicine_kg: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
+    raw_value_inr: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    medicine_value_inr: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    total_kg: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
+    total_value_inr: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    rate_per_kg_inr: Mapped[Decimal] = mapped_column(Numeric(12, 4), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint('unit_id', 'effective_from', name='uq_mitra_feed_formula_unit_date'),
+        CheckConstraint('total_kg > 0', name='ck_mitra_feed_formula_total_kg_pos'),
+        CheckConstraint('total_value_inr >= 0', name='ck_mitra_feed_formula_value_nonneg'),
+        CheckConstraint('rate_per_kg_inr >= 0', name='ck_mitra_feed_formula_rate_nonneg'),
+    )

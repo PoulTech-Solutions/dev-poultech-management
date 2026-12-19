@@ -15,6 +15,7 @@ from app.db.models.mitra import (
     MitraExpense,
     MitraFarm,
     MitraFarmUnit,
+    MitraFeedFormula,
     MitraGstRateSlab,
     MitraHatcheryBatch,
     MitraUnitBillingSettings,
@@ -888,3 +889,58 @@ class MitraRepository:
         for sale in rows:
             grouped.setdefault(sale.unit_id, []).append(sale)
         return grouped
+
+    # --- feed formulation -------------------------------------------------
+
+    async def list_feed_formulas(self, unit_id: uuid.UUID) -> list[MitraFeedFormula]:
+        stmt = (
+            select(MitraFeedFormula)
+            .where(MitraFeedFormula.unit_id == unit_id)
+            .order_by(MitraFeedFormula.effective_from.desc())
+        )
+        return list((await self.db.execute(stmt)).scalars().all())
+
+    async def get_feed_formula(
+        self, owner_user_id: uuid.UUID, unit_id: uuid.UUID, formula_id: uuid.UUID
+    ) -> MitraFeedFormula | None:
+        stmt = select(MitraFeedFormula).where(
+            MitraFeedFormula.id == formula_id,
+            MitraFeedFormula.unit_id == unit_id,
+            MitraFeedFormula.owner_user_id == owner_user_id,
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def get_feed_formula_on(self, unit_id: uuid.UUID, effective_from: date) -> MitraFeedFormula | None:
+        stmt = select(MitraFeedFormula).where(
+            MitraFeedFormula.unit_id == unit_id,
+            MitraFeedFormula.effective_from == effective_from,
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def add_feed_formula(self, row: MitraFeedFormula) -> MitraFeedFormula:
+        self.db.add(row)
+        await self.db.flush()
+        return row
+
+    async def delete_feed_formula(self, row: MitraFeedFormula) -> None:
+        await self.db.delete(row)
+        await self.db.flush()
+
+    async def list_daily_records_between(
+        self, unit_ids: list[uuid.UUID], from_date: date, to_date: date
+    ) -> dict[uuid.UUID, list[MitraDailyRecord]]:
+        out: dict[uuid.UUID, list[MitraDailyRecord]] = {uid: [] for uid in unit_ids}
+        if not unit_ids:
+            return out
+        stmt = (
+            select(MitraDailyRecord)
+            .where(
+                MitraDailyRecord.unit_id.in_(unit_ids),
+                MitraDailyRecord.record_date >= from_date,
+                MitraDailyRecord.record_date <= to_date,
+            )
+            .order_by(MitraDailyRecord.unit_id, MitraDailyRecord.record_date.asc())
+        )
+        for row in (await self.db.execute(stmt)).scalars().all():
+            out.setdefault(row.unit_id, []).append(row)
+        return out

@@ -88,6 +88,10 @@ def test_culls_reduce_the_flock() -> None:
     w3 = next(w for w in book['weeks'] if w['week_no'] == 3)
     assert w3['footer']['total_culls'] == 2
     assert w3['footer']['cumulative_culls'] == 7
+    assert (w1['total_mortality'], w3['footer']['cumulative_mortality']) == (10, 11)
+    # Placement - cumulative mortality - cumulative culls = ending flock.
+    f3 = w3['footer']
+    assert PLACEMENT - f3['cumulative_mortality'] - f3['cumulative_culls'] == f3['ending_flock']
 
 
 def test_week_footer_tracks_culls_totals() -> None:
@@ -102,3 +106,17 @@ def test_week_footer_tracks_culls_totals() -> None:
     assert w1['cumulative_culls'] == 10
     assert w2['total_culls'] == 5
     assert w2['cumulative_culls'] == 15
+
+
+def test_mortality_plus_culls_cannot_exceed_flock() -> None:
+    import pytest
+
+    from app.modules.mitra.constants import FarmUnitType
+    from app.modules.mitra.record_schemas import validate_daily_data
+
+    ok = validate_daily_data(
+        FarmUnitType.LAYER, {'opening_birds': 100, 'mortality': 60, 'culls_removed': 40}
+    )
+    assert ok['closing_birds'] == 0
+    with pytest.raises(ValueError, match='plus culls'):
+        validate_daily_data(FarmUnitType.LAYER, {'opening_birds': 100, 'mortality': 60, 'culls_removed': 41})

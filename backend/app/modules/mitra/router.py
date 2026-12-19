@@ -24,6 +24,13 @@ from app.modules.mitra.billing_schemas import (
     ProfitSummaryResponse,
 )
 from app.modules.mitra.constants import MAX_FARM_UNITS_PER_OWNER, FarmUnitType, farm_type_catalog
+from app.modules.mitra.feed_schemas import (
+    FeedCostResponse,
+    FeedFormulaCreate,
+    FeedFormulaListResponse,
+    FeedFormulaResponse,
+    FeedFormulaUpdate,
+)
 from app.modules.mitra.gst_schemas import (
     GstRateSlabCreate,
     GstRateSlabListResponse,
@@ -157,6 +164,57 @@ async def add_shed(
 ) -> FarmUnitResponse:
     """Add a shed under a farm; name is auto-assigned as Shed N."""
     return await mitra.add_shed(user.user_id, farm_id, payload)
+
+
+@router.get('/units/{unit_id}/feed-formulas', dependencies=MitraReadLimit)
+async def list_feed_formulas(
+    unit_id: uuid.UUID, user: MitraReader, mitra: MitraS
+) -> FeedFormulaListResponse:
+    """Feed formulas of one shed, newest effective date first."""
+    return await mitra.list_feed_formulas(user.user_id, unit_id)
+
+
+@router.post('/units/{unit_id}/feed-formulas', status_code=201, dependencies=MitraWriteLimit)
+async def create_feed_formula(
+    unit_id: uuid.UUID, payload: FeedFormulaCreate, user: MitraWriter, mitra: MitraS
+) -> FeedFormulaResponse:
+    """Save a shed formula; values, A/B/C/D totals and feed cost per kg are computed on the server."""
+    return await mitra.create_feed_formula(user.user_id, unit_id, payload)
+
+
+@router.patch('/units/{unit_id}/feed-formulas/{formula_id}', dependencies=MitraWriteLimit)
+async def update_feed_formula(
+    unit_id: uuid.UUID,
+    formula_id: uuid.UUID,
+    payload: FeedFormulaUpdate,
+    user: MitraWriter,
+    mitra: MitraS,
+) -> FeedFormulaResponse:
+    return await mitra.update_feed_formula(user.user_id, unit_id, formula_id, payload)
+
+
+@router.delete(
+    '/units/{unit_id}/feed-formulas/{formula_id}', status_code=204, dependencies=MitraDeleteLimit
+)
+async def delete_feed_formula(
+    unit_id: uuid.UUID, formula_id: uuid.UUID, user: MitraDeleter, mitra: MitraS
+) -> Response:
+    await mitra.delete_feed_formula(user.user_id, unit_id, formula_id)
+    return Response(status_code=204)
+
+
+@router.get('/units/{unit_id}/feed-cost', dependencies=MitraReadLimit)
+async def unit_feed_cost(
+    unit_id: uuid.UUID,
+    user: MitraReader,
+    mitra: MitraS,
+    from_date: date = Query(),
+    to_date: date | None = Query(default=None),
+) -> FeedCostResponse:
+    """Shed feed (kg) from the record book x the formula rate in use each day."""
+    return await mitra.unit_feed_cost(
+        user.user_id, unit_id, from_date=from_date, to_date=to_date or from_date
+    )
 
 
 @router.get('/units', dependencies=MitraReadLimit)

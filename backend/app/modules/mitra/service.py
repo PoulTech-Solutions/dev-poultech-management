@@ -17,6 +17,7 @@ from app.modules.mitra.constants import (
     FarmUnitType,
 )
 from app.modules.mitra.export_cache import drop_export_cache
+from app.modules.mitra.feed_service import MitraFeedMixin
 from app.modules.mitra.flock_setup import (
     apply_normalized_flock_to_unit,
     assert_daily_record_date_allowed,
@@ -62,7 +63,7 @@ def _record_validation_error(exc: ValidationError, *, hatchery: bool = False) ->
     return AppError(msg, code='mitra_record_invalid', details=exc.errors())
 
 
-class MitraService(MitraBillingMixin, MitraInventoryMixin, MitraGstMixin):
+class MitraService(MitraBillingMixin, MitraInventoryMixin, MitraGstMixin, MitraFeedMixin):
     def __init__(self, db: AsyncSession) -> None:
         self._db = db
         self._repo = MitraRepository(db)
