@@ -43,11 +43,17 @@ class PlatformBillingRepository:
     async def get_plan(self, plan_id: uuid.UUID) -> PlatformPlan | None:
         return await self._db.get(PlatformPlan, plan_id)
 
-    async def get_plan_by_code_version(self, code: str, version: int) -> PlatformPlan | None:
-        row = await self._db.execute(
-            select(PlatformPlan).where(PlatformPlan.code == code, PlatformPlan.version == version)
+    async def latest_plan_version(self, code: str) -> int:
+        value = await self._db.scalar(
+            select(func.max(PlatformPlan.version)).where(PlatformPlan.code == code)
         )
-        return row.scalar_one_or_none()
+        return int(value or 0)
+
+    async def plan_has_subscribers(self, plan_id: uuid.UUID) -> bool:
+        found = await self._db.scalar(
+            select(PlatformSubscription.id).where(PlatformSubscription.plan_id == plan_id).limit(1)
+        )
+        return found is not None
 
     async def list_admin_plans(self, *, limit: int, offset: int) -> tuple[list[PlatformPlan], int]:
         base = select(PlatformPlan).where(PlatformPlan.deleted_at.is_(None)).order_by(PlatformPlan.code)
