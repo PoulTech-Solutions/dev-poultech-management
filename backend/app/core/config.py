@@ -65,7 +65,7 @@ class Settings(BaseSettings):
     refresh_grace_seconds: int = 0
 
     # When false, signup/login/password reset/admin create skip email OTP (local/dev).
-    otp_enabled: bool = True
+    otp_enabled: bool = False
     otp_ttl_seconds: int = 300
     otp_max_attempts: int = 5
     otp_resend_cooldown_seconds: int = 60

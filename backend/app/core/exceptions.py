@@ -6,7 +6,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from redis.exceptions import TimeoutError as RedisTimeoutError
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, ProgrammingError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 log = structlog.get_logger()
@@ -125,6 +125,10 @@ def _constraint_name(exc: IntegrityError) -> str:
 
 
 async def app_error_handler(_request: Request, exc: AppError) -> JSONResponse:
+    if exc.status_code >= 500:
+        log.error('app_error', code=exc.code, message=exc.message)
+    else:
+        log.warning('app_error', code=exc.code, message=exc.message)
     return JSONResponse(
         _body(exc.code, exc.message, exc.details), status_code=exc.status_code, headers=exc.headers
     )
@@ -167,6 +171,21 @@ async def redis_timeout_handler(_request: Request, exc: Exception) -> JSONRespon
     )
 
 
+async def programming_error_handler(_request: Request, exc: ProgrammingError) -> JSONResponse:
+    raw = str(exc.orig) if exc.orig is not None else str(exc)
+    if 'does not exist' in raw.lower():
+        log.warning('database_schema_drift', detail=raw[:240])
+        return JSONResponse(
+            _body(
+                'schema_outdated',
+                'Database schema is out of date. Run alembic upgrade head on the API database.',
+            ),
+            status_code=503,
+        )
+    log.error('programming_error', exc_info=exc)
+    return JSONResponse(_body('internal_error', 'Something went wrong'), status_code=500)
+
+
 async def unhandled_error_handler(_request: Request, exc: Exception) -> JSONResponse:
     log.error('unhandled_exception', exc_info=exc)
     return JSONResponse(_body('internal_error', 'Something went wrong'), status_code=500)
@@ -185,4 +204,5 @@ def register_exception_handlers(app: FastAPI) -> None:
     register(IntegrityError, integrity_error_handler)
     register(RequestValidationError, validation_error_handler)
     register(RedisTimeoutError, redis_timeout_handler)
+    register(ProgrammingError, programming_error_handler)
     register(Exception, unhandled_error_handler)

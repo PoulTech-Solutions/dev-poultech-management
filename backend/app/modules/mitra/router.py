@@ -47,6 +47,7 @@ from app.modules.mitra.schemas import (
     DailyRecordResponse,
     DailyRecordUpsertRequest,
     FarmCreateRequest,
+    FarmCustomerPriorBalanceResponse,
     FarmListResponse,
     FarmResponse,
     FarmTrashListResponse,
@@ -261,7 +262,7 @@ async def restore_farm_unit(unit_id: uuid.UUID, user: MitraWriter, mitra: MitraS
 
 @router.delete('/units/{unit_id}/purge', status_code=204, dependencies=MitraDeleteLimit)
 async def purge_farm_unit(unit_id: uuid.UUID, user: MitraDeleter, mitra: MitraS) -> Response:
-    """Hard-delete a soft-removed unit and all related records (owner, irreversible)."""
+    """Hard-delete a trashed unit with no Bill Book history (invoices block purge)."""
     await mitra.purge_unit(user.user_id, unit_id)
     return Response(status_code=204)
 
@@ -498,6 +499,16 @@ async def create_billing_customer(
     payload: BillingCustomerCreateRequest, user: MitraWriter, mitra: MitraS
 ) -> BillingCustomerResponse:
     return await mitra.create_billing_customer(user.user_id, payload)
+
+
+@router.get('/farms/{farm_id}/billing-customer-prior', dependencies=MitraReadLimit)
+async def get_farm_customer_prior_balance(
+    farm_id: uuid.UUID,
+    user: MitraReader,
+    mitra: MitraS,
+    customer_id: uuid.UUID = Query(),
+) -> FarmCustomerPriorBalanceResponse:
+    return await mitra.get_farm_customer_prior_balance(user.user_id, farm_id, customer_id)
 
 
 @router.post('/units/{unit_id}/billing/void', dependencies=MitraWriteLimit)

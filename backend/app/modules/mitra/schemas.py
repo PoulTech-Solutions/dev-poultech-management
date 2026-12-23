@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
@@ -242,10 +243,26 @@ class BillingCustomerResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
+    customer_code: str
     name: str
     contact_phone: str | None = None
     address: str | None = None
     email: str | None = None
+
+
+class FarmCustomerPriorItem(BaseModel):
+    invoice_no: str
+    unit_id: uuid.UUID
+    sale_date: date
+    balance_inr: Decimal
+
+
+class FarmCustomerPriorBalanceResponse(BaseModel):
+    farm_id: uuid.UUID
+    customer_id: uuid.UUID
+    customer_code: str
+    total_inr: Decimal
+    items: list[FarmCustomerPriorItem]
 
 
 class BillingCustomerCreateRequest(BaseModel):

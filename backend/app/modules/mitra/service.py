@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError, ConflictError, NotFoundError
 from app.db.models.mitra import MitraDailyRecord, MitraFarm, MitraFarmUnit, MitraHatcheryBatch
+from app.modules.mitra.audit import write_mitra_audit
 from app.modules.mitra.billing_service import MitraBillingMixin
 from app.modules.mitra.constants import (
     DAILY_RECORD_TYPES,
@@ -342,6 +343,14 @@ class MitraService(MitraBillingMixin, MitraInventoryMixin, MitraGstMixin, MitraF
     async def delete_unit(self, owner_user_id: uuid.UUID, unit_id: uuid.UUID) -> None:
         unit = await self._require_unit(owner_user_id, unit_id)
         await self._repo.soft_delete_unit(unit)
+        await write_mitra_audit(
+            self._db,
+            owner_user_id,
+            'mitra.unit.archived',
+            target_type='mitra_farm_unit',
+            target_id=str(unit.id),
+            details={'farm_id': str(unit.farm_id), 'name': unit.name},
+        )
         await self._db.commit()
         await drop_export_cache(owner_user_id, unit.id)
         log.info('mitra_unit_deleted', user_id=str(owner_user_id), unit_id=str(unit_id))
@@ -462,10 +471,38 @@ class MitraService(MitraBillingMixin, MitraInventoryMixin, MitraGstMixin, MitraF
         log.info('mitra_unit_restored', user_id=str(owner_user_id), unit_id=str(unit_id))
         return FarmUnitResponse.model_validate(unit)
 
+    async def _assert_unit_purge_allowed(self, unit_id: uuid.UUID) -> None:
+        sale_count = await self._repo.count_billing_sales_for_unit(unit_id)
+        if sale_count > 0:
+            open_invoices = await self._repo.list_distinct_invoices_for_unit(unit_id, limit=10)
+            open_with_balance = [
+                {'invoice_no': inv, 'balance_inr': str(bal)}
+                for inv, bal in open_invoices
+                if bal > 0
+            ]
+            raise ConflictError(
+                'This shed has Bill Book invoices on file. They are kept for audit. '
+                'Restore the shed to void or collect payment, or leave it in Trash. '
+                'Permanent delete is only allowed when no bills were ever issued on this shed.',
+                code='mitra_unit_billing_blocks_purge',
+                details={
+                    'billing_sale_rows': sale_count,
+                    'open_invoices': open_with_balance,
+                },
+            )
+        if await self._repo.unit_has_prior_rollup_as_target(unit_id):
+            raise ConflictError(
+                'This shed has a collecting invoice that rolled prior balances. '
+                'Restore the shed and cancel that invoice first.',
+                code='mitra_unit_billing_blocks_purge',
+                details={'reason': 'prior_rollup_target'},
+            )
+
     async def purge_unit(self, owner_user_id: uuid.UUID, unit_id: uuid.UUID) -> None:
         unit = await self._repo.get_trashed_unit(owner_user_id, unit_id)
         if unit is None:
             raise NotFoundError('Farm or shed not found', code='mitra_unit_not_found')
+        await self._assert_unit_purge_allowed(unit.id)
         await drop_export_cache(owner_user_id, unit.id)
         await self._repo.hard_delete_unit(unit)
         await self._db.commit()

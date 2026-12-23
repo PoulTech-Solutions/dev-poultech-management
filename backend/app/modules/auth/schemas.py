@@ -257,6 +257,12 @@ class MessageResponse(BaseModel):
     message: str
 
 
+class AuthPublicConfigResponse(BaseModel):
+    """Unauthenticated flags the client needs before login (no secrets)."""
+
+    otp_enabled: bool
+
+
 class ForgotPasswordRequest(_StrictModel):
     email: EmailStr
 

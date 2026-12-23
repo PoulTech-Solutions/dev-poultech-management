@@ -5,11 +5,12 @@ import uuid
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.mitra import (
     MitraBillingCustomer,
+    MitraBillingPriorRollup,
     MitraBillingSale,
     MitraDailyRecord,
     MitraExpense,
@@ -388,7 +389,14 @@ class MitraRepository:
     ) -> list[MitraBillingCustomer]:
         filters = [MitraBillingCustomer.owner_user_id == owner_user_id]
         if q:
-            filters.append(MitraBillingCustomer.name.ilike(f'%{q.strip()}%'))
+            qstrip = q.strip()
+            ors = [
+                MitraBillingCustomer.name.ilike(f'%{qstrip}%'),
+                MitraBillingCustomer.customer_code.ilike(f'%{qstrip}%'),
+            ]
+            with contextlib.suppress(ValueError):
+                ors.append(MitraBillingCustomer.id == uuid.UUID(qstrip))
+            filters.append(or_(*ors))
         stmt = (
             select(MitraBillingCustomer)
             .where(*filters)
@@ -396,6 +404,25 @@ class MitraRepository:
             .limit(limit)
         )
         return list((await self.db.execute(stmt)).scalars().all())
+
+    async def next_customer_code(self, owner_user_id: uuid.UUID) -> str:
+        stmt = (
+            select(func.count())
+            .select_from(MitraBillingCustomer)
+            .where(MitraBillingCustomer.owner_user_id == owner_user_id)
+        )
+        count = int((await self.db.execute(stmt)).scalar_one())
+        return f'CUST-{(count + 1):05d}'
+
+    async def get_billing_customer_by_code(
+        self, owner_user_id: uuid.UUID, customer_code: str
+    ) -> MitraBillingCustomer | None:
+        code = customer_code.strip().upper()
+        stmt = select(MitraBillingCustomer).where(
+            MitraBillingCustomer.owner_user_id == owner_user_id,
+            func.upper(MitraBillingCustomer.customer_code) == code,
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
 
     async def get_billing_customer(
         self, owner_user_id: uuid.UUID, customer_id: uuid.UUID
@@ -407,12 +434,117 @@ class MitraRepository:
         return (await self.db.execute(stmt)).scalar_one_or_none()
 
     async def add_billing_customer(self, row: MitraBillingCustomer) -> MitraBillingCustomer:
+        if not row.customer_code:
+            row.customer_code = await self.next_customer_code(row.owner_user_id)
         self.db.add(row)
         await self.db.flush()
         return row
 
+    async def list_farm_customer_open_invoice_balances(
+        self,
+        owner_user_id: uuid.UUID,
+        farm_id: uuid.UUID,
+        customer_id: uuid.UUID,
+        *,
+        exclude_invoice_no: str | None = None,
+        exclude_unit_id: uuid.UUID | None = None,
+    ) -> list[tuple[str, uuid.UUID, date, Decimal]]:
+        """Invoice-level open balances for a customer on one farm (not already rolled)."""
+        stmt = (
+            select(
+                MitraBillingSale.invoice_no,
+                MitraBillingSale.unit_id,
+                func.min(MitraBillingSale.sale_date).label('sale_date'),
+                func.sum(MitraBillingSale.balance_inr).label('balance_inr'),
+            )
+            .join(MitraFarmUnit, MitraFarmUnit.id == MitraBillingSale.unit_id)
+            .join(MitraFarm, MitraFarm.id == MitraFarmUnit.farm_id)
+            .where(
+                MitraFarm.owner_user_id == owner_user_id,
+                MitraFarmUnit.farm_id == farm_id,
+                MitraBillingSale.billing_customer_id == customer_id,
+                MitraBillingSale.voided_at.is_(None),
+                MitraBillingSale.balance_inr > 0,
+            )
+            .group_by(MitraBillingSale.invoice_no, MitraBillingSale.unit_id)
+            .order_by(func.min(MitraBillingSale.sale_date), MitraBillingSale.invoice_no)
+        )
+        if exclude_invoice_no and exclude_unit_id:
+            stmt = stmt.where(
+                ~(
+                    (MitraBillingSale.invoice_no == exclude_invoice_no)
+                    & (MitraBillingSale.unit_id == exclude_unit_id)
+                )
+            )
+        rows = (await self.db.execute(stmt)).all()
+        out: list[tuple[str, uuid.UUID, date, Decimal]] = []
+        for inv, uid, sale_date, bal in rows:
+            rolled = await self.get_prior_rollup_source(uid, inv)
+            if rolled is not None:
+                continue
+            out.append((str(inv), uid, sale_date, Decimal(str(bal)).quantize(Decimal('0.01'))))
+        return out
+
+    async def get_prior_rollup_source(
+        self, source_unit_id: uuid.UUID, source_invoice_no: str
+    ) -> MitraBillingPriorRollup | None:
+        stmt = select(MitraBillingPriorRollup).where(
+            MitraBillingPriorRollup.source_unit_id == source_unit_id,
+            MitraBillingPriorRollup.source_invoice_no == source_invoice_no,
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def list_prior_rollups_for_target(
+        self, target_unit_id: uuid.UUID, target_invoice_no: str
+    ) -> list[MitraBillingPriorRollup]:
+        stmt = select(MitraBillingPriorRollup).where(
+            MitraBillingPriorRollup.target_unit_id == target_unit_id,
+            MitraBillingPriorRollup.target_invoice_no == target_invoice_no,
+        )
+        return list((await self.db.execute(stmt)).scalars().all())
+
+    async def add_prior_rollup(self, row: MitraBillingPriorRollup) -> MitraBillingPriorRollup:
+        self.db.add(row)
+        await self.db.flush()
+        return row
+
+    async def delete_prior_rollup(self, row: MitraBillingPriorRollup) -> None:
+        await self.db.delete(row)
+
     async def delete_billing_sale(self, row: MitraBillingSale) -> None:
         await self.db.delete(row)
+
+    async def count_billing_sales_for_unit(self, unit_id: uuid.UUID) -> int:
+        stmt = (
+            select(func.count())
+            .select_from(MitraBillingSale)
+            .where(MitraBillingSale.unit_id == unit_id)
+        )
+        return int((await self.db.execute(stmt)).scalar_one())
+
+    async def list_distinct_invoices_for_unit(
+        self, unit_id: uuid.UUID, *, limit: int = 20
+    ) -> list[tuple[str, Decimal]]:
+        stmt = (
+            select(
+                MitraBillingSale.invoice_no,
+                func.sum(MitraBillingSale.balance_inr).label('balance_inr'),
+            )
+            .where(MitraBillingSale.unit_id == unit_id, MitraBillingSale.voided_at.is_(None))
+            .group_by(MitraBillingSale.invoice_no)
+            .order_by(func.min(MitraBillingSale.sale_date).desc())
+            .limit(limit)
+        )
+        rows = (await self.db.execute(stmt)).all()
+        return [(str(inv), Decimal(str(bal)).quantize(Decimal('0.01'))) for inv, bal in rows]
+
+    async def unit_has_prior_rollup_as_target(self, unit_id: uuid.UUID) -> bool:
+        stmt = (
+            select(func.count())
+            .select_from(MitraBillingPriorRollup)
+            .where(MitraBillingPriorRollup.target_unit_id == unit_id)
+        )
+        return int((await self.db.execute(stmt)).scalar_one()) > 0
 
     async def list_expenses(
         self,

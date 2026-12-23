@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import uuid
+from decimal import Decimal
 
 import structlog
 
-from app.core.exceptions import AppError
+from app.core.exceptions import AppError, NotFoundError
 from app.db.models.mitra import MitraBillingCustomer, MitraUnitInventory
 from app.modules.mitra.inventory import replay_inventory
 from app.modules.mitra.schemas import (
     BillingCustomerCreateRequest,
     BillingCustomerListResponse,
     BillingCustomerResponse,
+    FarmCustomerPriorBalanceResponse,
+    FarmCustomerPriorItem,
     UnitBillingInventoryResponse,
 )
 
@@ -69,6 +72,7 @@ class MitraInventoryMixin:
     ) -> BillingCustomerResponse:
         row = MitraBillingCustomer(
             owner_user_id=owner_user_id,
+            customer_code='',
             name=payload.name.strip(),
             contact_phone=payload.contact_phone,
             address=payload.address,
@@ -82,7 +86,7 @@ class MitraInventoryMixin:
 
     async def upsert_billing_customer_by_name(
         self, owner_user_id: uuid.UUID, payload: BillingCustomerCreateRequest
-    ) -> None:
+    ) -> MitraBillingCustomer:
         """Save party when creating a bill (same name updates contact fields)."""
         rows = await self._repo.list_billing_customers(owner_user_id, q=payload.name, limit=50)
         key = payload.name.strip().casefold()
@@ -90,16 +94,48 @@ class MitraInventoryMixin:
         if match is None:
             row = MitraBillingCustomer(
                 owner_user_id=owner_user_id,
+                customer_code='',
                 name=payload.name.strip(),
                 contact_phone=payload.contact_phone,
                 address=payload.address,
                 email=payload.email,
             )
-            await self._repo.add_billing_customer(row)
-            return
+            return await self._repo.add_billing_customer(row)
         match.contact_phone = payload.contact_phone or match.contact_phone
         match.address = payload.address or match.address
         match.email = payload.email or match.email
+        return match
+
+    async def get_farm_customer_prior_balance(
+        self,
+        owner_user_id: uuid.UUID,
+        farm_id: uuid.UUID,
+        customer_id: uuid.UUID,
+    ) -> FarmCustomerPriorBalanceResponse:
+        await self._require_farm(owner_user_id, farm_id)
+        customer = await self._repo.get_billing_customer(owner_user_id, customer_id)
+        if customer is None:
+            raise NotFoundError('Customer not found', code='mitra_billing_customer_not_found')
+        open_rows = await self._repo.list_farm_customer_open_invoice_balances(
+            owner_user_id, farm_id, customer_id
+        )
+        items = [
+            FarmCustomerPriorItem(
+                invoice_no=inv,
+                unit_id=uid,
+                sale_date=sale_date,
+                balance_inr=bal,
+            )
+            for inv, uid, sale_date, bal in open_rows
+        ]
+        total = sum((item.balance_inr for item in items), Decimal('0')).quantize(Decimal('0.01'))
+        return FarmCustomerPriorBalanceResponse(
+            farm_id=farm_id,
+            customer_id=customer_id,
+            customer_code=customer.customer_code,
+            total_inr=total,
+            items=items,
+        )
 
 
 def assert_sale_stock_available(

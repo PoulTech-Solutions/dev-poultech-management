@@ -6,7 +6,8 @@
 |---------|-----------|
 | Backend API | `http://localhost:8000/api/v1` |
 | OpenAPI | `http://localhost:8000/docs` |
-| Frontend web (Docker) | `http://localhost:8088` or `http://127.0.0.1:8088` |
+| Frontend web (Docker) | `http://localhost:8088` or `http://127.0.0.1:8088` (`frontend/deploy/docker-compose.dev.yml`) |
+| Stack runbook | Workspace `docs/LOCAL_DOCKER_RUNBOOK.md` |
 | Frontend dev (Expo web) | `http://localhost:8081` or `http://localhost:19006` |
 
 ## CORS

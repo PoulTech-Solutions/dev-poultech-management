@@ -11,6 +11,7 @@ from app.core.rate_limit import limit
 from app.db.session import get_db
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.schemas import (
+    AuthPublicConfigResponse,
     ForgotPasswordRequest,
     GoogleLoginRequest,
     LoginRequest,
@@ -36,6 +37,12 @@ async def get_auth_service(db: DbDep) -> AuthService:
 
 
 AuthS = Annotated[AuthService, Depends(get_auth_service)]
+
+
+@router.get('/config', response_model=AuthPublicConfigResponse)
+async def auth_public_config(settings: SettingsDep) -> AuthPublicConfigResponse:
+    """Tell the client whether email OTP steps are required (sync with EXPO_PUBLIC_OTP_ENABLED)."""
+    return AuthPublicConfigResponse(otp_enabled=settings.otp_enabled)
 
 
 @router.post('/signup', dependencies=[Depends(limit('auth:signup'))])

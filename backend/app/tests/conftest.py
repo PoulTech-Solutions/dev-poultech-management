@@ -50,6 +50,8 @@ _TABLES = (
     'mitra_billing_sales',
     'mitra_unit_inventory',
     'mitra_billing_customers',
+    'mitra_billing_prior_rollups',
+    'mitra_feed_formulas',
     'mitra_gst_rate_slabs',
     'mitra_unit_billing_settings',
     'mitra_expenses',

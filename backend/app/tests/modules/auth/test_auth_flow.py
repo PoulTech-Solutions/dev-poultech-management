@@ -507,3 +507,10 @@ async def test_health_and_error_shape(client, seeded):
     missing = await client.get('/api/v1/me')
     assert missing.status_code == 401
     assert set(missing.json()['error']) >= {'code', 'message', 'request_id'}
+
+
+async def test_auth_public_config_exposes_otp_flag(client, seeded):
+    resp = await client.get('/api/v1/auth/config')
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body['otp_enabled'] is True

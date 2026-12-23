@@ -162,7 +162,7 @@ class MitraBillingSale(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __tablename__ = 'mitra_billing_sales'
 
     unit_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey('mitra_farm_units.id', ondelete='CASCADE'), nullable=False, index=True
+        Uuid, ForeignKey('mitra_farm_units.id', ondelete='RESTRICT'), nullable=False, index=True
     )
     invoice_no: Mapped[str] = mapped_column(String(64), nullable=False)
     sale_date: Mapped[date] = mapped_column(Date(), nullable=False)
@@ -194,6 +194,12 @@ class MitraBillingSale(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     bill_kind: Mapped[str | None] = mapped_column(String(16))
     hamali_inr: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, server_default='0')
     transport_inr: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, server_default='0')
+    billing_customer_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey('mitra_billing_customers.id', ondelete='SET NULL'), nullable=True, index=True
+    )
+    included_prior_inr: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), nullable=False, server_default='0'
+    )
     voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
@@ -247,12 +253,47 @@ class MitraBillingCustomer(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     owner_user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True
     )
+    customer_code: Mapped[str] = mapped_column(String(32), nullable=False)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     contact_phone: Mapped[str | None] = mapped_column(String(20))
     address: Mapped[str | None] = mapped_column(String(500))
     email: Mapped[str | None] = mapped_column(String(254))
 
-    __table_args__ = (Index('ix_mitra_billing_customers_owner_name', 'owner_user_id', 'name'),)
+    __table_args__ = (
+        Index('ix_mitra_billing_customers_owner_name', 'owner_user_id', 'name'),
+        Index('ix_mitra_billing_customers_owner_code', 'owner_user_id', 'customer_code', unique=True),
+    )
+
+
+class MitraBillingPriorRollup(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """Farm prior balance moved from source invoice onto a new collecting invoice."""
+
+    __tablename__ = 'mitra_billing_prior_rollups'
+
+    owner_user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True
+    )
+    farm_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey('mitra_farms.id', ondelete='RESTRICT'), nullable=False, index=True
+    )
+    source_unit_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey('mitra_farm_units.id', ondelete='RESTRICT'), nullable=False
+    )
+    source_invoice_no: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_unit_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey('mitra_farm_units.id', ondelete='RESTRICT'), nullable=False
+    )
+    target_invoice_no: Mapped[str] = mapped_column(String(64), nullable=False)
+    amount_inr: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint(
+            'source_unit_id',
+            'source_invoice_no',
+            name='uq_mitra_billing_prior_rollup_source',
+        ),
+        Index('ix_mitra_billing_prior_rollups_target', 'target_unit_id', 'target_invoice_no'),
+    )
 
 
 class MitraExpense(Base, UUIDPrimaryKeyMixin, TimestampMixin):

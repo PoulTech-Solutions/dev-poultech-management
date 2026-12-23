@@ -4,9 +4,11 @@
 #   docker compose up -d postgres redis
 #   Optional fake inbox: docker compose --profile mailpit up -d mailpit
 #   First time / after requirements.txt: docker compose --profile app up -d --build
-#   After that: docker compose --profile app up -d   # .py edits reload; no --build
+#   After that: docker compose --profile app up -d   # .py edits reload api only; no --build
+#   Celery code change: docker compose --profile app restart worker beat
 #   .env change: docker compose --profile app up -d --force-recreate api worker beat
-#   New Alembic revision: docker compose --profile app run --rm migrate
+#   New Alembic revision: docker compose --profile app run --rm migrate  (then restart api if needed)
+#   Full pull runbook: workspace docs/LOCAL_DOCKER_RUNBOOK.md
 #
 # Host uvicorn: use DATABASE_URL / REDIS_* pointing at localhost ports.
 # Containers: env_file loads `.env`, then *_DOCKER overrides win for DB/Redis/JWT paths.
@@ -20,6 +22,8 @@ x-app-env: &app-env
   # SMTP / EMAIL_BACKEND: from `.env` only (same Brevo settings as host uvicorn). No Mailpit override.
   # Local Docker: default off — host `.env` often has RATE_LIMIT_ENABLED=true (10 logins/hour/IP).
   RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED_DOCKER:-false}
+  # Local Docker default off — matches `.env.example` and frontend EXPO_PUBLIC_OTP_ENABLED.
+  OTP_ENABLED: ${OTP_ENABLED:-false}
   # Windows bind mounts do not get inotify; polling makes --reload / watchfiles work.
   WATCHFILES_FORCE_POLLING: 'true'
 

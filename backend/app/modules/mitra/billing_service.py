@@ -10,8 +10,14 @@ import structlog
 from fastapi.responses import Response
 
 from app.core.exceptions import AppError, ConflictError, NotFoundError
-from app.db.models.mitra import MitraBillingSale, MitraExpense
+from app.db.models.mitra import MitraBillingPriorRollup, MitraBillingSale, MitraExpense
+from app.modules.mitra.audit import write_mitra_audit
 from app.modules.mitra.bill_calc import quantity_to_stock_units
+from app.modules.mitra.billing_remarks import (
+    append_remark,
+    encode_prior_includes,
+    encode_rolled_into,
+)
 from app.modules.mitra.billing_schemas import (
     BillingSaleCreateRequest,
     BillingSaleListResponse,
@@ -36,6 +42,13 @@ from app.modules.mitra.schemas import BillingCustomerCreateRequest
 log = structlog.get_logger()
 
 
+def _billing_sale_response(row: MitraBillingSale, *, customer_code: str | None = None) -> BillingSaleResponse:
+    data = BillingSaleResponse.model_validate(row)
+    if customer_code:
+        return data.model_copy(update={'customer_code': customer_code})
+    return data
+
+
 class MitraBillingMixin:
     """Mixed into MitraService — expects self._db, self._repo, _require_unit, _validate_date_range."""
 
@@ -49,7 +62,7 @@ class MitraBillingMixin:
         limit: int,
         offset: int,
     ) -> BillingSaleListResponse:
-        unit = await self._require_unit(owner_user_id, unit_id)
+        unit = await self._require_unit_or_trashed(owner_user_id, unit_id)
         self._validate_date_range(from_date, to_date)
         rows, total = await self._repo.list_billing_sales(
             unit.id, from_date=from_date, to_date=to_date, limit=limit, offset=offset
@@ -65,9 +78,49 @@ class MitraBillingMixin:
         self, owner_user_id: uuid.UUID, unit_id: uuid.UUID, payload: BillingSaleCreateRequest
     ) -> BillingSaleResponse:
         unit = await self._require_unit(owner_user_id, unit_id)
-        # Multiple rows may share invoice_no (one row per line item on the same bill).
+        customer_row = None
+        if payload.billing_customer_id:
+            customer_row = await self._repo.get_billing_customer(
+                owner_user_id, payload.billing_customer_id
+            )
+            if customer_row is None:
+                raise NotFoundError('Customer not found', code='mitra_billing_customer_not_found')
+        else:
+            customer_row = await self.upsert_billing_customer_by_name(
+                owner_user_id,
+                BillingCustomerCreateRequest(
+                    name=payload.buyer,
+                    contact_phone=payload.party_contact_phone,
+                    address=payload.party_address,
+                    email=payload.party_email,
+                ),
+            )
+
+        open_rows: list[tuple[str, uuid.UUID, date, Decimal]] = []
+        included_prior = Decimal('0')
+        if payload.include_farm_prior_balance and customer_row is not None:
+            open_rows = await self._repo.list_farm_customer_open_invoice_balances(
+                owner_user_id,
+                unit.farm_id,
+                customer_row.id,
+                exclude_invoice_no=payload.invoice_no,
+                exclude_unit_id=unit.id,
+            )
+            included_prior = sum((bal for *_, bal in open_rows), Decimal('0')).quantize(Decimal('0.01'))
+
+        prior_parts = [(inv, bal) for inv, _, _, bal in open_rows]
+        remarks = payload.remarks
+        prior_snippet = encode_prior_includes(prior_parts)
+        if prior_snippet:
+            remarks = append_remark(remarks, prior_snippet)
+
         settings = await self._repo.get_billing_settings(unit.id)
-        gst_fields = await self._apply_gst_to_new_sale(owner_user_id, payload, settings)
+        gst_fields = await self._apply_gst_to_new_sale(
+            owner_user_id,
+            payload,
+            settings,
+            included_prior_inr=included_prior,
+        )
         bill_kind = (payload.bill_kind or '').strip().lower() or None
         stock_units = 0
         if bill_kind in ('eggs', 'culls'):
@@ -88,6 +141,25 @@ class MitraBillingMixin:
                 eggs_available=inv.eggs_available,
                 culls_stock=inv.culls_stock,
             )
+        for inv, source_unit_id, _, balance_amt in open_rows:
+            source_sales = await self._repo.list_billing_sales_by_invoice(source_unit_id, inv)
+            for source_row in source_sales:
+                source_row.balance_inr = Decimal('0')
+                source_row.remarks = append_remark(
+                    source_row.remarks,
+                    encode_rolled_into(payload.invoice_no),
+                )
+            rollup = MitraBillingPriorRollup(
+                owner_user_id=owner_user_id,
+                farm_id=unit.farm_id,
+                source_unit_id=source_unit_id,
+                source_invoice_no=inv,
+                target_unit_id=unit.id,
+                target_invoice_no=payload.invoice_no,
+                amount_inr=balance_amt,
+            )
+            await self._repo.add_prior_rollup(rollup)
+
         row = MitraBillingSale(
             unit_id=unit.id,
             invoice_no=payload.invoice_no,
@@ -99,22 +171,29 @@ class MitraBillingMixin:
             qty_unit=payload.qty_unit,
             rate_inr=payload.rate_inr,
             pay_mode=payload.pay_mode,
-            remarks=payload.remarks,
+            remarks=remarks,
             bill_kind=bill_kind,
             hamali_inr=payload.hamali_inr,
             transport_inr=payload.transport_inr,
+            billing_customer_id=customer_row.id if customer_row else None,
+            included_prior_inr=included_prior,
             **gst_fields,
         )
         await self._repo.add_billing_sale(row)
         await self.sync_unit_inventory(unit)
-        await self.upsert_billing_customer_by_name(
+        await write_mitra_audit(
+            self._db,
             owner_user_id,
-            BillingCustomerCreateRequest(
-                name=payload.buyer,
-                contact_phone=payload.party_contact_phone,
-                address=payload.party_address,
-                email=payload.party_email,
-            ),
+            'mitra.billing.sale.created',
+            target_type='mitra_billing_invoice',
+            target_id=f'{unit.id}:{payload.invoice_no}',
+            details={
+                'farm_id': str(unit.farm_id),
+                'unit_id': str(unit.id),
+                'invoice_no': payload.invoice_no,
+                'billing_customer_id': str(customer_row.id) if customer_row else None,
+                'included_prior_inr': str(included_prior),
+            },
         )
         await self._db.commit()
         await self._db.refresh(row)
@@ -125,7 +204,8 @@ class MitraBillingMixin:
             unit_id=str(unit_id),
             invoice_no=payload.invoice_no,
         )
-        return BillingSaleResponse.model_validate(row)
+        code = customer_row.customer_code if customer_row else None
+        return _billing_sale_response(row, customer_code=code)
 
     async def update_billing_sale(
         self,
@@ -144,6 +224,18 @@ class MitraBillingMixin:
         settings = await self._repo.get_billing_settings(unit.id)
         await self._reapply_gst_on_sale_row(owner_user_id, row, settings)
         await self.sync_unit_inventory(unit)
+        await write_mitra_audit(
+            self._db,
+            owner_user_id,
+            'mitra.billing.sale.updated',
+            target_type='mitra_billing_sale',
+            target_id=str(sale_id),
+            details={
+                'unit_id': str(unit.id),
+                'invoice_no': row.invoice_no,
+                'fields': sorted(data.keys()),
+            },
+        )
         await self._db.commit()
         await self._db.refresh(row)
         await drop_export_cache(owner_user_id, unit.id)
@@ -161,14 +253,42 @@ class MitraBillingMixin:
         from datetime import UTC, datetime
 
         unit = await self._require_unit(owner_user_id, unit_id)
-        rows = await self._repo.list_billing_sales_by_invoice(unit.id, invoice_no.strip())
+        invoice_no = invoice_no.strip()
+        rows = await self._repo.list_billing_sales_by_invoice(unit.id, invoice_no)
         if not rows:
             raise NotFoundError('Billing entry not found', code='mitra_billing_not_found')
+
+        rollups = await self._repo.list_prior_rollups_for_target(unit.id, invoice_no)
+        for rollup in rollups:
+            source_sales = await self._repo.list_billing_sales_by_invoice(
+                rollup.source_unit_id, rollup.source_invoice_no
+            )
+            for source_row in source_sales:
+                if source_row.voided_at is not None:
+                    continue
+                source_row.balance_inr = (source_row.amount_inr - source_row.received_inr).quantize(
+                    Decimal('0.01')
+                )
+            await self._repo.delete_prior_rollup(rollup)
+
         now = datetime.now(UTC)
         for row in rows:
             if row.voided_at is None:
                 row.voided_at = now
         await self.sync_unit_inventory(unit)
+        await write_mitra_audit(
+            self._db,
+            owner_user_id,
+            'mitra.billing.invoice.voided',
+            target_type='mitra_billing_invoice',
+            target_id=f'{unit.id}:{invoice_no}',
+            details={
+                'farm_id': str(unit.farm_id),
+                'unit_id': str(unit.id),
+                'invoice_no': invoice_no,
+                'restored_rollup_count': len(rollups),
+            },
+        )
         await self._db.commit()
         await drop_export_cache(owner_user_id, unit.id)
         log.info(
@@ -187,19 +307,13 @@ class MitraBillingMixin:
     async def delete_billing_sale(
         self, owner_user_id: uuid.UUID, unit_id: uuid.UUID, sale_id: uuid.UUID
     ) -> None:
-        unit = await self._require_unit(owner_user_id, unit_id)
+        unit = await self._require_unit_or_trashed(owner_user_id, unit_id)
         row = await self._repo.get_billing_sale(unit.id, sale_id)
         if row is None:
             raise NotFoundError('Billing entry not found', code='mitra_billing_not_found')
-        await self._repo.delete_billing_sale(row)
-        await self.sync_unit_inventory(unit)
-        await self._db.commit()
-        await drop_export_cache(owner_user_id, unit.id)
-        log.info(
-            'mitra_billing_deleted',
-            user_id=str(owner_user_id),
-            unit_id=str(unit_id),
-            sale_id=str(sale_id),
+        raise ConflictError(
+            'Bill lines cannot be deleted. Cancel the invoice instead to keep audit history.',
+            code='mitra_billing_use_void',
         )
 
     async def list_expenses(
@@ -401,7 +515,7 @@ class MitraBillingMixin:
         export_format: str,
         include_daily: bool,
     ) -> Response:
-        unit = await self._require_unit(owner_user_id, unit_id)
+        unit = await self._require_unit_or_trashed(owner_user_id, unit_id)
         cached = await read_export_cache(owner_user_id, unit.id, export_format, include_daily)
         if cached is not None:
             body, filename = cached

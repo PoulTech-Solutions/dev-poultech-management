@@ -167,6 +167,8 @@ class MitraGstMixin:
         owner_user_id: uuid.UUID,
         payload: BillingSaleCreateRequest,
         settings: MitraUnitBillingSettings | None,
+        *,
+        included_prior_inr: Decimal | None = None,
     ) -> dict:
         if payload.bill_kind and payload.amount_inr is not None:
             line_subtotal = payload.amount_inr
@@ -221,7 +223,8 @@ class MitraGstMixin:
             )
         addons = Decimal(str(payload.hamali_inr)) + Decimal(str(payload.transport_inr))
         addons = addons.quantize(Decimal('0.01'))
-        grand = totals.grand_total_inr + addons
+        prior = (included_prior_inr or Decimal('0')).quantize(Decimal('0.01'))
+        grand = totals.grand_total_inr + addons + prior
         received = payload.received_inr if payload.received_inr is not None else grand
         balance = payload.balance_inr if payload.balance_inr is not None else grand - received
 
@@ -278,7 +281,9 @@ class MitraGstMixin:
         row.igst_inr = totals.igst_inr
         row.total_tax_inr = totals.total_tax_inr
         row.supply_type = totals.supply_type
-        row.amount_inr = totals.grand_total_inr
+        addons = Decimal(str(row.hamali_inr or 0)) + Decimal(str(row.transport_inr or 0))
+        prior = Decimal(str(row.included_prior_inr or 0))
+        row.amount_inr = (totals.grand_total_inr + addons + prior).quantize(Decimal('0.01'))
         if row.received_inr > row.amount_inr:
             row.received_inr = row.amount_inr
         row.balance_inr = (row.amount_inr - row.received_inr).quantize(Decimal('0.01'))

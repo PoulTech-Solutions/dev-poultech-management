@@ -53,6 +53,8 @@ class BillingSaleCreateRequest(_Strict):
     party_contact_phone: str | None = Field(default=None, max_length=20)
     party_address: str | None = Field(default=None, max_length=500)
     party_email: str | None = Field(default=None, max_length=254)
+    billing_customer_id: uuid.UUID | None = None
+    include_farm_prior_balance: bool = True
 
     @field_validator('pay_mode')
     @classmethod
@@ -193,6 +195,9 @@ class BillingSaleResponse(BaseModel):
     bill_kind: str | None = None
     hamali_inr: Decimal = Decimal('0')
     transport_inr: Decimal = Decimal('0')
+    billing_customer_id: uuid.UUID | None = None
+    included_prior_inr: Decimal = Decimal('0')
+    customer_code: str | None = None
     voided_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
