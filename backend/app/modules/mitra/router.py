@@ -39,6 +39,18 @@ from app.modules.mitra.gst_schemas import (
     UnitBillingSettingsResponse,
     UnitBillingSettingsUpsert,
 )
+from app.modules.mitra.salary_schemas import (
+    FarmSpendResponse,
+    PaymentCreate,
+    PaymentListResponse,
+    PaymentOut,
+    PayrollResponse,
+    SalaryOut,
+    SalaryUpsert,
+    WorkerCreate,
+    WorkerOut,
+    WorkerUpdate,
+)
 from app.modules.mitra.schemas import (
     BillingCustomerCreateRequest,
     BillingCustomerListResponse,
@@ -591,3 +603,91 @@ async def export_unit(
     return await mitra.export_unit(
         user.user_id, unit_id, export_format=export_format, include_daily=include_daily
     )
+
+
+_WORKER = '/farms/{farm_id}/workers/{worker_id}'
+
+
+@router.get('/farms/{farm_id}/payroll', dependencies=MitraReadLimit)
+async def farm_payroll(
+    farm_id: uuid.UUID, user: MitraReader, mitra: MitraS, month: str = Query(pattern=r'^\d{4}-\d{2}$')
+) -> PayrollResponse:
+    """Every worker of the farm with that month's salary, payments and advance still due."""
+    return await mitra.payroll(user.user_id, farm_id, month)
+
+
+@router.post('/farms/{farm_id}/workers', status_code=201, dependencies=MitraWriteLimit)
+async def create_worker(
+    farm_id: uuid.UUID, payload: WorkerCreate, user: MitraWriter, mitra: MitraS
+) -> WorkerOut:
+    return await mitra.create_worker(user.user_id, farm_id, payload)
+
+
+@router.patch(_WORKER, dependencies=MitraWriteLimit)
+async def update_worker(
+    farm_id: uuid.UUID, worker_id: uuid.UUID, payload: WorkerUpdate, user: MitraWriter, mitra: MitraS
+) -> WorkerOut:
+    return await mitra.update_worker(user.user_id, farm_id, worker_id, payload)
+
+
+@router.delete(_WORKER, status_code=204, dependencies=MitraDeleteLimit)
+async def delete_worker(
+    farm_id: uuid.UUID, worker_id: uuid.UUID, user: MitraDeleter, mitra: MitraS
+) -> Response:
+    await mitra.delete_worker(user.user_id, farm_id, worker_id)
+    return Response(status_code=204)
+
+
+@router.put(_WORKER + '/salaries/{month}', dependencies=MitraWriteLimit)
+async def save_salary(
+    farm_id: uuid.UUID,
+    worker_id: uuid.UUID,
+    month: str,
+    payload: SalaryUpsert,
+    user: MitraWriter,
+    mitra: MitraS,
+) -> SalaryOut:
+    return await mitra.save_salary(user.user_id, farm_id, worker_id, month, payload)
+
+
+@router.delete(_WORKER + '/salaries/{month}', status_code=204, dependencies=MitraDeleteLimit)
+async def delete_salary(
+    farm_id: uuid.UUID, worker_id: uuid.UUID, month: str, user: MitraDeleter, mitra: MitraS
+) -> Response:
+    await mitra.delete_salary(user.user_id, farm_id, worker_id, month)
+    return Response(status_code=204)
+
+
+@router.get(_WORKER + '/payments', dependencies=MitraReadLimit)
+async def list_salary_payments(
+    farm_id: uuid.UUID, worker_id: uuid.UUID, user: MitraReader, mitra: MitraS
+) -> PaymentListResponse:
+    return await mitra.list_payments(user.user_id, farm_id, worker_id)
+
+
+@router.post(_WORKER + '/payments', status_code=201, dependencies=MitraWriteLimit)
+async def add_salary_payment(
+    farm_id: uuid.UUID, worker_id: uuid.UUID, payload: PaymentCreate, user: MitraWriter, mitra: MitraS
+) -> PaymentOut:
+    """Record a salary payment or an advance. No money moves; this is the farm's book."""
+    return await mitra.add_payment(user.user_id, farm_id, worker_id, payload)
+
+
+@router.delete(_WORKER + '/payments/{payment_id}', status_code=204, dependencies=MitraDeleteLimit)
+async def delete_salary_payment(
+    farm_id: uuid.UUID, worker_id: uuid.UUID, payment_id: uuid.UUID, user: MitraDeleter, mitra: MitraS
+) -> Response:
+    await mitra.delete_payment(user.user_id, farm_id, worker_id, payment_id)
+    return Response(status_code=204)
+
+
+@router.get('/farms/{farm_id}/spend', dependencies=MitraReadLimit)
+async def farm_spend(
+    farm_id: uuid.UUID,
+    user: MitraReader,
+    mitra: MitraS,
+    from_date: date = Query(),
+    to_date: date = Query(),
+) -> FarmSpendResponse:
+    """Shed expenses plus salary and advance payments of a farm in a date range."""
+    return await mitra.farm_spend(user.user_id, farm_id, from_date=from_date, to_date=to_date)

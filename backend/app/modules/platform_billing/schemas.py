@@ -3,9 +3,13 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
 
 from app.modules.platform_billing.constants import LeadEventType, PlanInterval
+from app.modules.platform_billing.limits import plan_discount_percent, plan_farm_limit
+
+MAX_PLAN_FARMS = 100
+MAX_PLAN_DISCOUNT = 90
 
 
 class PlanPublicResponse(BaseModel):
@@ -20,6 +24,22 @@ class PlanPublicResponse(BaseModel):
     trial_days: int
     features: dict
 
+    @computed_field
+    @property
+    def farm_limit(self) -> int | None:
+        return plan_farm_limit(self.features)
+
+    @computed_field
+    @property
+    def discount_percent(self) -> int:
+        return plan_discount_percent(self.features)
+
+    @computed_field
+    @property
+    def offer_price_paise(self) -> int:
+        """Price after the plan's own offer, before coupons and GST."""
+        return self.price_paise - self.price_paise * self.discount_percent // 100
+
 
 class PlanAdminResponse(PlanPublicResponse):
     version: int
@@ -33,6 +53,8 @@ class PlanCreateRequest(BaseModel):
     description: str | None = None
     price_paise: int = Field(ge=0)
     interval: PlanInterval
+    farm_limit: int | None = Field(default=None, ge=1, le=MAX_PLAN_FARMS)
+    discount_percent: int = Field(default=0, ge=0, le=MAX_PLAN_DISCOUNT)
     trial_days: int = Field(default=0, ge=0, le=90)
     features: dict = Field(default_factory=dict)
     gateway_plan_id: str | None = None
@@ -43,6 +65,9 @@ class PlanUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=120)
     description: str | None = None
     price_paise: int | None = Field(default=None, ge=0)
+    # Omit to keep; send null to remove the farm limit.
+    farm_limit: int | None = Field(default=None, ge=1, le=MAX_PLAN_FARMS)
+    discount_percent: int | None = Field(default=None, ge=0, le=MAX_PLAN_DISCOUNT)
     trial_days: int | None = Field(default=None, ge=0, le=90)
     features: dict | None = None
     gateway_plan_id: str | None = None
@@ -84,6 +109,8 @@ class SubscriptionResponse(BaseModel):
     current_period_end: datetime | None
     plan_id: uuid.UUID
     cancel_at_period_end: bool
+    farm_limit: int | None = None
+    farms_used: int = 0
 
 
 class LeadEventRequest(BaseModel):

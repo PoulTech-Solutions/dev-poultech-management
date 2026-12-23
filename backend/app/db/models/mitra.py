@@ -365,3 +365,75 @@ class MitraFeedFormula(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         CheckConstraint('total_value_inr >= 0', name='ck_mitra_feed_formula_value_nonneg'),
         CheckConstraint('rate_per_kg_inr >= 0', name='ck_mitra_feed_formula_rate_nonneg'),
     )
+
+
+class MitraWorker(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """A person the farm pays a monthly salary. ``unit_id`` is the shed they mostly work in."""
+
+    __tablename__ = 'mitra_workers'
+
+    owner_user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True
+    )
+    farm_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey('mitra_farms.id', ondelete='CASCADE'), nullable=False, index=True
+    )
+    unit_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey('mitra_farm_units.id', ondelete='SET NULL')
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    phone: Mapped[str | None] = mapped_column(String(16))
+    role: Mapped[str | None] = mapped_column(String(80))
+    monthly_salary: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    join_date: Mapped[date] = mapped_column(Date(), nullable=False)
+    left_date: Mapped[date | None] = mapped_column(Date())
+
+    __table_args__ = (CheckConstraint('monthly_salary > 0', name='ck_mitra_worker_salary_pos'),)
+
+
+class MitraSalary(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """One worker's salary for one month. ``month`` is the 1st of that month.
+
+    earned = base_salary x days_paid / days in month
+    net_payable = earned + bonus - deduction - advance_deducted
+    """
+
+    __tablename__ = 'mitra_salaries'
+
+    worker_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey('mitra_workers.id', ondelete='CASCADE'), nullable=False, index=True
+    )
+    month: Mapped[date] = mapped_column(Date(), nullable=False)
+    base_salary: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    days_paid: Mapped[Decimal] = mapped_column(Numeric(4, 1), nullable=False)
+    earned_inr: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    bonus_inr: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    deduction_inr: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    advance_deducted_inr: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    net_payable_inr: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    note: Mapped[str | None] = mapped_column(String(500))
+
+    __table_args__ = (
+        UniqueConstraint('worker_id', 'month', name='uq_mitra_salary_worker_month'),
+        CheckConstraint('net_payable_inr >= 0', name='ck_mitra_salary_net_nonneg'),
+    )
+
+
+class MitraSalaryPayment(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """Money handed to a worker. ``salary_id`` is null for an advance."""
+
+    __tablename__ = 'mitra_salary_payments'
+
+    worker_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey('mitra_workers.id', ondelete='CASCADE'), nullable=False, index=True
+    )
+    salary_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey('mitra_salaries.id', ondelete='CASCADE'), index=True
+    )
+    amount_inr: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    paid_on: Mapped[date] = mapped_column(Date(), nullable=False)
+    mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    reference: Mapped[str | None] = mapped_column(String(80))
+    note: Mapped[str | None] = mapped_column(String(500))
+
+    __table_args__ = (CheckConstraint('amount_inr > 0', name='ck_mitra_salary_payment_pos'),)

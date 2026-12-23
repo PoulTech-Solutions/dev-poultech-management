@@ -28,7 +28,10 @@ from app.db.models.mitra import (
     MitraFeedFormula,
     MitraGstRateSlab,
     MitraHatcheryBatch,
+    MitraSalary,
+    MitraSalaryPayment,
     MitraUnitBillingSettings,
+    MitraWorker,
 )
 from app.db.models.oauth import OAuthAccount
 from app.db.models.platform_billing import (
@@ -79,7 +82,10 @@ __all__ = [
     'MitraFeedFormula',
     'MitraGstRateSlab',
     'MitraHatcheryBatch',
+    'MitraSalary',
+    'MitraSalaryPayment',
     'MitraUnitBillingSettings',
+    'MitraWorker',
     'OAuthAccount',
     'Permission',
     'PlatformBillingSetting',

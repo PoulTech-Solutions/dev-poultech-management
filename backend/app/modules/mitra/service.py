@@ -32,6 +32,7 @@ from app.modules.mitra.record_book import (
 )
 from app.modules.mitra.record_schemas import validate_daily_data, validate_hatchery_batch
 from app.modules.mitra.repository import MitraRepository
+from app.modules.mitra.salary_service import MitraSalaryMixin
 from app.modules.mitra.schemas import (
     DailyRecordListResponse,
     DailyRecordResponse,
@@ -54,6 +55,7 @@ from app.modules.mitra.schemas import (
     RecordBookResponse,
     ShedCreateRequest,
 )
+from app.modules.platform_billing.limits import count_owner_farms, owner_farm_limit
 
 log = structlog.get_logger()
 
@@ -63,7 +65,7 @@ def _record_validation_error(exc: ValidationError, *, hatchery: bool = False) ->
     return AppError(msg, code='mitra_record_invalid', details=exc.errors())
 
 
-class MitraService(MitraBillingMixin, MitraInventoryMixin, MitraGstMixin, MitraFeedMixin):
+class MitraService(MitraBillingMixin, MitraInventoryMixin, MitraGstMixin, MitraFeedMixin, MitraSalaryMixin):
     def __init__(self, db: AsyncSession) -> None:
         self._db = db
         self._repo = MitraRepository(db)
@@ -226,6 +228,13 @@ class MitraService(MitraBillingMixin, MitraInventoryMixin, MitraGstMixin, MitraF
             raise ConflictError(
                 f'You can register at most {MAX_FARM_UNITS_PER_OWNER} farms or sheds',
                 code='mitra_unit_cap',
+            )
+        farm_limit = await owner_farm_limit(self._db, owner_user_id)
+        if farm_limit is not None and await count_owner_farms(self._db, owner_user_id) >= farm_limit:
+            raise ConflictError(
+                f'Your plan allows {farm_limit} farm{"" if farm_limit == 1 else "s"}. '
+                'Upgrade your plan to add more.',
+                code='mitra_farm_limit',
             )
         farm = MitraFarm(
             owner_user_id=owner_user_id,
