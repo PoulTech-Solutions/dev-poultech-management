@@ -25,7 +25,7 @@ _PREFIX_RE = re.compile(r'^[1-9][0-9]{0,5}$')
 _PLACE_RE = re.compile(r'^[A-Za-z][A-Za-z .\'-]{1,79}$')
 _CACHE_TTL = 86_400
 _REDIS_OP_TIMEOUT = 1.5
-_CATALOG_PREFIX = 'geo:v2:catalog'
+_CATALOG_PREFIX = 'geo:v3:catalog'
 
 
 def _label(pincode: str, district: str, state: str) -> str:
@@ -142,7 +142,7 @@ class GeoService:
         tehsil: str | None = None,
         limit: int | None = None,
     ) -> GeoPincodeSearchResponse:
-        cap = min(limit or 80, 100)
+        cap = min(limit or 200, 200)
         area = tehsil.strip() if tehsil else None
         rows = await self._repo.list_pincodes(
             state=state.strip(),
@@ -150,10 +150,22 @@ class GeoService:
             tehsil=area,
             limit=cap,
         )
-        query = f'{state.strip()} / {district.strip()}'
+        st, dist = state.strip(), district.strip()
+        query = f'{st} / {dist}'
         if area:
             query = f'{query} / {area}'
-        return GeoPincodeSearchResponse(items=self._items(rows), query=query)
+        # A border pincode's main district can differ: answer with the place that was asked for.
+        items = [
+            GeoPincodeItem(
+                pincode=row.pincode,
+                state=st,
+                district=dist,
+                tehsil=area or (row.tehsil if (row.state, row.district) == (st, dist) else None),
+                label=_label(row.pincode, dist, st),
+            )
+            for row in rows
+        ]
+        return GeoPincodeSearchResponse(items=items, query=query)
 
     async def resolve(self, pincode: str) -> GeoPincodeItem | None:
         cached = await self._read_cache(pincode)
@@ -191,6 +203,17 @@ class GeoService:
             raise InvalidPincodeError(
                 details=[{'field': 'pincode', 'message': 'Unknown pincode'}],
             )
+        state, district = values.get('state'), values.get('district')
+        if (
+            state
+            and district
+            and (state, district) != (area.state, area.district)
+            and await self._repo.place_has_pincode(
+                area.pincode, state=state, district=district, tehsil=values.get('tehsil')
+            )
+        ):
+            # A border pincode, and the user picked its other district: keep their choice.
+            return values
         values['state'] = area.state
         values['district'] = area.district
         if area.tehsil:

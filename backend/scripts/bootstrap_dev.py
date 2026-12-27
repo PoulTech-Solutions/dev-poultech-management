@@ -7,6 +7,7 @@ Run inside the api container or from backend/ with DATABASE_URL pointing at Post
 
 Options:
     --skip-identity     Skip roles/permissions seed (default: run seed_identity)
+    --geo-seed          Seed all-India from data/india_locations.csv.gz (--if-needed; fast)
     --geo               Import India pincodes from default public CSV (network; ~minutes)
     --geo-cleanup       Remove invalid state rows (null/na) and clear geo Redis catalog cache
     --geo-normalize     Trim/dedupe labels on existing geo rows (run after --geo)
@@ -36,7 +37,12 @@ def _run_module(mod_name: str, attr: str = 'main') -> None:
 def _parse() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--skip-identity', action='store_true')
-    parser.add_argument('--geo', action='store_true', help='Import pincodes (upsert; no duplicate pins)')
+    parser.add_argument(
+        '--geo-seed',
+        action='store_true',
+        help='Seed from bundled india_locations.csv.gz (skips when already loaded)',
+    )
+    parser.add_argument('--geo', action='store_true', help='Import pincodes from public CSV (network)')
     parser.add_argument('--geo-cleanup', action='store_true')
     parser.add_argument('--geo-normalize', action='store_true', help='Normalize geo_pincodes labels in DB')
     parser.add_argument('--necc', action='store_true')
@@ -50,7 +56,7 @@ def main() -> int:
     args = _parse()
     if args.all:
         args.geo_cleanup = True
-        args.geo = True
+        args.geo_seed = True
         args.geo_normalize = True
         args.necc = True
         args.marketplace = True
@@ -62,6 +68,14 @@ def main() -> int:
     if args.geo_cleanup:
         print('==> cleanup_invalid_geo_states')
         _run_module('scripts.cleanup_invalid_geo_states')
+
+    if args.geo_seed:
+        print('==> seed_locations (gzip; --if-needed)')
+        from scripts.seed_locations import run as seed_run
+
+        code = asyncio.run(seed_run(if_needed=True))
+        if code != 0:
+            return code
 
     if args.geo:
         print('==> import_india_pincodes (upsert by pincode; title-cased state/district)')
@@ -96,6 +110,7 @@ def main() -> int:
         [
             not args.skip_identity,
             args.geo_cleanup,
+            args.geo_seed,
             args.geo,
             args.geo_normalize,
             args.necc or args.necc_current,

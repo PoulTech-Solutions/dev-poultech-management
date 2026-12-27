@@ -2,12 +2,28 @@ from __future__ import annotations
 
 import re
 
-from sqlalchemy import func, or_, select, union
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import Subquery, and_, func, or_, select, union
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.db.models.geo import GeoOffice, GeoPincode
 from app.modules.geo.names import junk_labels_for_sql, normalize_area_label, pick_canonical_labels
+
+
+def _office_in(state: str, district: str) -> ColumnElement[bool]:
+    """By the office's own place; rows without one use their pincode's."""
+    return or_(
+        and_(GeoOffice.state == state, GeoOffice.district == district),
+        and_(GeoOffice.district.is_(None), GeoPincode.state == state, GeoPincode.district == district),
+    )
+
+
+def _districts() -> Subquery:
+    """Distinct (state, district), including districts that are no pincode's main one."""
+    return union(
+        select(GeoPincode.state.label('state'), GeoPincode.district.label('district')),
+        select(GeoOffice.state, GeoOffice.district).where(GeoOffice.district.is_not(None)),
+    ).subquery()
 
 
 class GeoRepository:
@@ -105,30 +121,43 @@ class GeoRepository:
         offset: int = 0,
     ) -> tuple[list[tuple[str, str]], int]:
         """Distinct (state, district) pairs for admin pickers — no pincode rows."""
-        distinct = select(GeoPincode.state, GeoPincode.district).distinct()
+        places = _districts()
+        distinct = select(places.c.state, places.c.district)
         if state and state.strip():
-            distinct = distinct.where(GeoPincode.state == state.strip())
+            distinct = distinct.where(places.c.state == state.strip())
         if q and q.strip():
             needle = re.sub(r'[%_\\]', '', q.strip())
             if needle:
                 pattern = f'%{needle}%'
                 distinct = distinct.where(
                     or_(
-                        GeoPincode.state.ilike(pattern),
-                        GeoPincode.district.ilike(pattern),
+                        places.c.state.ilike(pattern),
+                        places.c.district.ilike(pattern),
                     )
                 )
-        ordered = distinct.order_by(GeoPincode.state, GeoPincode.district)
+        ordered = distinct.order_by(places.c.state, places.c.district)
         total_stmt = select(func.count()).select_from(ordered.subquery())
         total = int((await self._db.execute(total_stmt)).scalar_one())
         rows = (await self._db.execute(ordered.limit(limit).offset(offset))).all()
         return [(row.state, row.district) for row in rows], total
 
     async def list_districts(self, state: str) -> list[str]:
-        return await self._canonical_column_labels(
+        st = state.strip()
+        pin_districts = await self._canonical_column_labels(
             GeoPincode.district,
-            self._state_equals(GeoPincode.state, state),
+            self._state_equals(GeoPincode.state, st),
         )
+        office_districts = await self._canonical_column_labels(
+            GeoOffice.district,
+            self._state_equals(GeoOffice.state, st),
+            GeoOffice.district.is_not(None),
+        )
+        seen = {name.casefold(): name for name in pin_districts}
+        for name in office_districts:
+            key = name.casefold()
+            if key not in seen:
+                seen[key] = name
+        return sorted(seen.values(), key=str.casefold)
 
     async def list_tehsils(self, *, state: str, district: str) -> list[str]:
         st = state.strip()
@@ -151,8 +180,7 @@ class GeoRepository:
             select(func.trim(GeoOffice.taluk).label('name'))
             .join(GeoPincode, GeoOffice.pincode == GeoPincode.pincode)
             .where(
-                self._state_equals(GeoPincode.state, st),
-                self._district_equals(GeoPincode.district, dist),
+                _office_in(st, dist),
                 or_(GeoPincode.tehsil.is_(None), func.trim(GeoPincode.tehsil) == ''),
                 GeoOffice.taluk.is_not(None),
                 GeoOffice.taluk != '',
@@ -184,10 +212,8 @@ class GeoRepository:
         limit: int,
         q: str | None = None,
     ) -> list[tuple[GeoOffice, GeoPincode]]:
-        filters = [
-            self._state_equals(GeoPincode.state, state),
-            self._district_equals(GeoPincode.district, district),
-        ]
+        st, dist = state.strip(), district.strip()
+        filters = [_office_in(st, dist)]
         if tehsil:
             area = tehsil.strip()
             filters.append(
@@ -210,49 +236,39 @@ class GeoRepository:
     async def list_pincodes(
         self, *, state: str, district: str, tehsil: str | None, limit: int
     ) -> list[GeoPincode]:
-        filters = [
-            self._state_equals(GeoPincode.state, state),
-            self._district_equals(GeoPincode.district, district),
+        st, dist = state.strip(), district.strip()
+        main_filters = [
+            self._state_equals(GeoPincode.state, st),
+            self._district_equals(GeoPincode.district, dist),
         ]
+        offices = select(GeoOffice.pincode).join(
+            GeoPincode, GeoOffice.pincode == GeoPincode.pincode
+        )
+        offices = offices.where(_office_in(st, dist))
         if tehsil:
             area = tehsil.strip()
-            office_pins = select(GeoOffice.pincode).where(self._tehsil_equals_office(GeoOffice.taluk, area))
-            filters.append(
-                or_(
-                    self._tehsil_equals_pin(GeoPincode.tehsil, area),
-                    GeoPincode.pincode.in_(office_pins),
-                )
-            )
-        stmt = select(GeoPincode).where(*filters).order_by(GeoPincode.pincode).limit(limit)
+            main_filters.append(self._tehsil_equals_pin(GeoPincode.tehsil, area))
+            offices = offices.where(self._tehsil_equals_office(GeoOffice.taluk, area))
+        stmt = (
+            select(GeoPincode)
+            .where(or_(and_(*main_filters), GeoPincode.pincode.in_(offices)))
+            .order_by(GeoPincode.pincode)
+            .limit(limit)
+        )
         return list((await self._db.execute(stmt)).scalars().all())
 
-    async def upsert_offices(self, rows: list[dict]) -> int:
-        if not rows:
-            return 0
-        stmt = insert(GeoOffice).values(rows)
-        stmt = stmt.on_conflict_do_update(
-            constraint='uq_geo_offices_pincode_name',
-            set_={'office_type': stmt.excluded.office_type, 'taluk': stmt.excluded.taluk},
+    async def place_has_pincode(
+        self, pincode: str, *, state: str, district: str, tehsil: str | None
+    ) -> bool:
+        """True when some office of this pincode is in the given district (and taluka)."""
+        stmt = select(GeoOffice.id).where(
+            GeoOffice.pincode == pincode,
+            GeoOffice.state == state,
+            GeoOffice.district == district,
         )
-        await self._db.execute(stmt)
-        await self._db.flush()
-        return len(rows)
-
-    async def upsert_rows(self, rows: list[dict[str, str | None]]) -> int:
-        if not rows:
-            return 0
-        stmt = insert(GeoPincode).values(rows)
-        stmt = stmt.on_conflict_do_update(
-            index_elements=[GeoPincode.pincode],
-            set_={
-                'state': stmt.excluded.state,
-                'district': stmt.excluded.district,
-                'tehsil': stmt.excluded.tehsil,
-            },
-        )
-        await self._db.execute(stmt)
-        await self._db.flush()
-        return len(rows)
+        if tehsil:
+            stmt = stmt.where(GeoOffice.taluk == tehsil)
+        return (await self._db.execute(stmt.limit(1))).first() is not None
 
     async def count(self) -> int:
         return int((await self._db.execute(select(func.count()).select_from(GeoPincode))).scalar_one())
