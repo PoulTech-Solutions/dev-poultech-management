@@ -31,7 +31,9 @@ EXPOSE 8000
 
 # /health/live answers even when Postgres is down - that is the point of splitting
 # liveness from readiness, a failing check here would restart the pod forever.
-HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=2).status==200 else 1)"
+# Worker and beat have no HTTP port, so only the API role is probed.
+HEALTHCHECK --interval=30s --timeout=3s --start-period=20s --retries=3 \
+    CMD python -c "import os,sys,urllib.request; r=os.environ.get('SERVICE_ROLE','api'); r!='api' and sys.exit(0); p=os.environ.get('PORT','8000'); sys.exit(0 if urllib.request.urlopen(f'http://127.0.0.1:{p}/health/live', timeout=2).status==200 else 1)"
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+# api | worker | beat by SERVICE_ROLE; Compose overrides the command per service.
+CMD ["sh", "scripts/start.sh"]

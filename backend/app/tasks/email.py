@@ -23,7 +23,13 @@ from app.core.security import decrypt_otp_payload
 
 log = structlog.get_logger()
 
+
+class BrevoTransientError(RuntimeError):
+    """Brevo was unreachable or answered 429/5xx: worth a retry."""
+
+
 _RETRYABLE = (
+    BrevoTransientError,
     smtplib.SMTPServerDisconnected,
     smtplib.SMTPConnectError,
     smtplib.SMTPDataError,
@@ -202,8 +208,38 @@ def _smtp_send(msg: EmailMessage) -> None:
         raise smtplib.SMTPRecipientsRefused(refused)
 
 
+def _brevo_send(*, to: str, subject: str, text: str, html_body: str) -> None:
+    """Brevo transactional HTTPS API, for hosts that block outbound SMTP."""
+    import httpx
+
+    settings = get_settings()
+    payload = {
+        'sender': {'name': settings.smtp_from_name, 'email': settings.smtp_from},
+        'to': [{'email': to}],
+        'subject': subject,
+        'textContent': text,
+        'htmlContent': html_body,
+    }
+    try:
+        response = httpx.post(
+            settings.brevo_api_url,
+            headers={'api-key': settings.brevo_api_key, 'accept': 'application/json'},
+            json=payload,
+            timeout=15.0,
+        )
+    except httpx.HTTPError as exc:
+        raise BrevoTransientError(f'Brevo unreachable: {type(exc).__name__}') from exc
+    if response.status_code == 429 or response.status_code >= 500:
+        raise BrevoTransientError(f'Brevo {response.status_code}')
+    if response.status_code >= 400:
+        # 4xx (bad key, unverified sender) will not fix itself on retry.
+        log.error('brevo_rejected', status=response.status_code, body=response.text[:300])
+        raise RuntimeError(f'Brevo rejected the email ({response.status_code})')
+    log.info('brevo_sent', to=to, subject=subject)
+
+
 def _deliver(to: str, subject: str, body: str) -> None:
-    """Console backend in dev, real SMTP otherwise."""
+    """Console backend in dev, Brevo HTTPS or SMTP otherwise."""
     settings = get_settings()
     if settings.email_backend == 'console':
         print(
@@ -211,6 +247,9 @@ def _deliver(to: str, subject: str, body: str) -> None:
             flush=True,
         )
         log.info('email_printed_to_console', to=to, subject=subject)
+        return
+    if settings.email_backend == 'brevo':
+        _brevo_send(to=to, subject=subject, text=body, html_body=f'<pre>{html.escape(body)}</pre>')
         return
     _smtp_send(_render_generic(to, subject, body))
 
@@ -224,6 +263,14 @@ def _deliver_otp(to: str, subject: str, *, display_name: str, otp: str, purpose:
             flush=True,
         )
         log.info('email_printed_to_console', to=to, subject=subject)
+        return
+    if settings.email_backend == 'brevo':
+        _brevo_send(
+            to=to,
+            subject=subject,
+            text=_otp_plain(display_name, otp, purpose, minutes),
+            html_body=_otp_html(display_name, otp, purpose, minutes),
+        )
         return
     _smtp_send(_render_otp(to, subject, display_name=display_name, otp=otp, purpose=purpose, minutes=minutes))
 

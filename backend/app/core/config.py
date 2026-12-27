@@ -3,7 +3,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parents[2]  # the backend/ folder
@@ -46,11 +46,16 @@ class Settings(BaseSettings):
 
     database_url: str
     redis_url: str
-    celery_broker_url: str
-    celery_result_backend: str
+    # Empty = use REDIS_URL (hosted Redis usually gives one URL).
+    celery_broker_url: str = ''
+    celery_result_backend: str = ''
 
-    jwt_private_key_path: str
-    jwt_public_key_path: str
+    # Keys come from files (local / Docker secrets) or, on hosts without file mounts
+    # such as Railway, from the PEM text itself in JWT_PRIVATE_KEY / JWT_PUBLIC_KEY.
+    jwt_private_key_path: str = ''
+    jwt_public_key_path: str = ''
+    jwt_private_key: str = ''
+    jwt_public_key: str = ''
     jwt_key_id: str = 'key-1'
     jwt_issuer: str = 'poultech-auth'
     jwt_audience: str = 'poultech-api'
@@ -82,7 +87,10 @@ class Settings(BaseSettings):
 
     # EMAIL_BACKEND / SMTP_* / SMTP_FROM_NAME / EMAIL_TAGLINE — from `.env` only.
     # Compose must not hard-override these. Local OTP mail is Brevo SMTP.
-    email_backend: Literal['console', 'smtp'] = 'console'
+    # brevo = Brevo HTTPS API, for hosts that block outbound SMTP (Railway Hobby does).
+    email_backend: Literal['console', 'smtp', 'brevo'] = 'console'
+    brevo_api_key: str = ''
+    brevo_api_url: str = 'https://api.brevo.com/v3/smtp/email'
     smtp_host: str = 'localhost'
     smtp_port: int = 587
     smtp_user: str = ''
@@ -140,10 +148,31 @@ class Settings(BaseSettings):
     # Only for a demo server running APP_ENV=prod without real Razorpay keys.
     billing_allow_mock_payments: bool = False
 
+    @field_validator('database_url', mode='before')
+    @classmethod
+    def _asyncpg_url(cls, v: object) -> object:
+        # Hosted Postgres hands out postgres://...?sslmode=require; asyncpg needs
+        # postgresql+asyncpg:// and spells the TLS flag `ssl`.
+        if not isinstance(v, str):
+            return v
+        for prefix in ('postgres://', 'postgresql://'):
+            if v.startswith(prefix):
+                v = 'postgresql+asyncpg://' + v[len(prefix) :]
+                break
+        return v.replace('sslmode=', 'ssl=')
+
     @model_validator(mode='after')
     def _finalise(self) -> 'Settings':
         if not self.otp_transport_key:
             self.otp_transport_key = self.otp_hmac_secret
+        self.celery_broker_url = self.celery_broker_url or self.redis_url
+        self.celery_result_backend = self.celery_result_backend or self.redis_url
+        if not (self.jwt_private_key or self.jwt_private_key_path):
+            raise ValueError('Set JWT_PRIVATE_KEY (PEM text) or JWT_PRIVATE_KEY_PATH')
+        if not (self.jwt_public_key or self.jwt_public_key_path):
+            raise ValueError('Set JWT_PUBLIC_KEY (PEM text) or JWT_PUBLIC_KEY_PATH')
+        if self.email_backend == 'brevo' and not self.brevo_api_key:
+            raise ValueError('EMAIL_BACKEND=brevo needs BREVO_API_KEY')
         if self.app_env == 'prod':
             if self.email_backend == 'console':
                 raise ValueError('EMAIL_BACKEND=console is not allowed in prod')
@@ -185,10 +214,21 @@ class Settings(BaseSettings):
     def access_token_seconds(self) -> int:
         return self.access_token_minutes * 60
 
+    @staticmethod
+    def _pem(text: str) -> str:
+        # Dashboards often store a PEM on one line with literal \n sequences.
+        if '\n' not in text and '\\n' in text:
+            text = text.replace('\\n', '\n')
+        return text.strip() + '\n'
+
     def read_private_key(self) -> str:
+        if self.jwt_private_key:
+            return self._pem(self.jwt_private_key)
         return resolve_path(self.jwt_private_key_path).read_text()
 
     def read_public_key(self) -> str:
+        if self.jwt_public_key:
+            return self._pem(self.jwt_public_key)
         return resolve_path(self.jwt_public_key_path).read_text()
 
 
