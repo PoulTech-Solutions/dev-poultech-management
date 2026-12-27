@@ -31,6 +31,12 @@ from app.modules.platform_billing.constants import (
     RefundRequestStatus,
 )
 from app.modules.platform_billing.human_messages import order_status_label, payment_status_label
+from app.modules.platform_billing.limits import (
+    count_owner_farms,
+    owner_farm_limit,
+    plan_discount_percent,
+    plan_farm_limit,
+)
 from app.modules.platform_billing.provider import PaymentProvider, get_payment_provider
 from app.modules.platform_billing.repository import PlatformBillingRepository
 from app.modules.platform_billing.schemas import (
@@ -101,14 +107,16 @@ class PlatformBillingService:
         coupon: PlatformCoupon | None,
         user_discount_pct: int,
         gst_bps: int,
+        plan_discount_pct: int = 0,
     ) -> tuple[int, int, int, int]:
+        # Order: plan offer, then coupon, then the user's own discount; each on what is left.
         subtotal = price_paise
-        discount = 0
+        discount = subtotal * plan_discount_pct // 100
         if coupon:
             if coupon.percent_off:
-                discount += subtotal * coupon.percent_off // 100
+                discount += (subtotal - discount) * coupon.percent_off // 100
             elif coupon.amount_off_paise:
-                discount += min(coupon.amount_off_paise, subtotal)
+                discount += min(coupon.amount_off_paise, subtotal - discount)
         after_coupon = max(0, subtotal - discount)
         if user_discount_pct > 0:
             discount += after_coupon * user_discount_pct // 100
@@ -125,6 +133,14 @@ class PlatformBillingService:
         plan = await self._repo.get_plan(payload.plan_id)
         if plan is None or not plan.is_active or plan.deleted_at is not None:
             raise AppError('Plan is not available', code='billing_plan_invalid')
+        limit = plan_farm_limit(plan.features)
+        if limit is not None:
+            farms = await count_owner_farms(self._db, user.user_id)
+            if farms > limit:
+                raise ConflictError(
+                    f'You have {farms} farms but this plan allows {limit}. Choose a bigger plan.',
+                    code='billing_plan_farm_limit',
+                )
 
         coupon = None
         if payload.coupon_code:
@@ -139,6 +155,7 @@ class PlatformBillingService:
             coupon=coupon,
             user_discount_pct=pct,
             gst_bps=self._settings.billing_gst_rate_bps,
+            plan_discount_pct=plan_discount_percent(plan.features),
         )
         gw = self._provider.create_order(amount_paise=total, receipt=str(uuid.uuid4()))
         expires = datetime.now(UTC) + timedelta(minutes=self._settings.billing_checkout_ttl_minutes)
@@ -270,7 +287,20 @@ class PlatformBillingService:
         sub = await self._repo.get_subscription_for_user(user.user_id)
         if sub is None:
             return None
-        return SubscriptionResponse.model_validate(sub)
+        out = SubscriptionResponse.model_validate(sub)
+        out.farm_limit = await owner_farm_limit(self._db, user.user_id)
+        out.farms_used = await count_owner_farms(self._db, user.user_id)
+        return out
+
+    @staticmethod
+    def _plan_features(features: dict, farm_limit: int | None, discount_percent: int) -> dict:
+        # These two keys only ever come from the validated fields.
+        out = {k: v for k, v in features.items() if k not in ('farm_limit', 'discount_percent')}
+        if farm_limit:
+            out['farm_limit'] = farm_limit
+        if discount_percent:
+            out['discount_percent'] = discount_percent
+        return out
 
     async def record_lead(
         self, user: CurrentUserData, event_type: LeadEventType, plan_id: uuid.UUID | None
@@ -344,10 +374,7 @@ class PlatformBillingService:
         return PaymentListResponse(items=items, total=total, limit=limit, offset=offset)
 
     async def create_plan(self, actor: CurrentUserData, payload: PlanCreateRequest) -> PlanAdminResponse:
-        version = 1
-        prior = await self._repo.get_plan_by_code_version(payload.code, version)
-        if prior:
-            version = prior.version + 1
+        version = await self._repo.latest_plan_version(payload.code) + 1
         row = PlatformPlan(
             code=payload.code,
             version=version,
@@ -356,7 +383,7 @@ class PlatformBillingService:
             price_paise=payload.price_paise,
             interval=payload.interval.value,
             trial_days=payload.trial_days,
-            features=payload.features,
+            features=self._plan_features(payload.features, payload.farm_limit, payload.discount_percent),
             gateway_plan_id=payload.gateway_plan_id,
             is_active=payload.is_active,
         )
@@ -378,12 +405,25 @@ class PlatformBillingService:
         row = await self._repo.get_plan(plan_id)
         if row is None or row.deleted_at is not None:
             raise NotFoundError('Plan not found', code='billing_plan_not_found')
+        limit = plan_farm_limit(row.features)
+        discount = plan_discount_percent(row.features)
+        if 'farm_limit' in payload.model_fields_set and payload.farm_limit != limit:
+            # Subscribers paid for a number of farms; do not change it under them.
+            if await self._repo.plan_has_subscribers(row.id):
+                raise ConflictError(
+                    'This plan has subscribers. Create a new plan to change the number of farms.',
+                    code='billing_plan_in_use',
+                )
+            limit = payload.farm_limit
+        if payload.discount_percent is not None:
+            discount = payload.discount_percent
+        features = payload.features if payload.features is not None else row.features
+        row.features = self._plan_features(features, limit, discount)
         for field in (
             'name',
             'description',
             'price_paise',
             'trial_days',
-            'features',
             'gateway_plan_id',
             'is_active',
         ):
