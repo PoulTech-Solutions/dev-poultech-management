@@ -514,3 +514,21 @@ async def test_auth_public_config_exposes_otp_flag(client, seeded):
     assert resp.status_code == 200
     body = resp.json()
     assert body['otp_enabled'] is True
+
+
+async def test_google_first_sign_in_creates_user_and_issues_tokens(client, seeded, monkeypatch):
+    """A brand-new Google user gets an account and tokens in one call (no lazy-load crash)."""
+    from app.core.config import get_settings
+    from app.modules.auth import service as auth_service
+
+    monkeypatch.setattr(get_settings(), 'google_client_id', 'test-client.apps.googleusercontent.com')
+    email = new_email('googlenew')
+    claims = {'email': email, 'email_verified': True, 'sub': f'sub-{email}', 'given_name': 'New'}
+    monkeypatch.setattr(auth_service.google_id_token, 'verify_oauth2_token', lambda *_args, **_kwargs: claims)
+
+    resp = await client.post('/api/v1/auth/google', json={'id_token': 'x' * 40})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()['access_token']
+
+    again = await client.post('/api/v1/auth/google', json={'id_token': 'x' * 40})
+    assert again.status_code == 200, again.text
