@@ -69,7 +69,7 @@ async def list_pincodes(
     state: str = Query(..., min_length=2, max_length=100),
     district: str = Query(..., min_length=2, max_length=100),
     tehsil: str | None = Query(default=None, max_length=100),
-    limit: int | None = Query(default=None, ge=1, le=100),
+    limit: int | None = Query(default=None, ge=1, le=200),
 ) -> GeoPincodeSearchResponse:
     return await geo.list_pincodes(state=state, district=district, tehsil=tehsil, limit=limit)
 

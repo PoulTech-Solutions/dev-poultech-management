@@ -14,6 +14,9 @@ case "$ROLE" in
       # Roles and permissions (idempotent). Without them sign-up fails with
       # "roles not seeded". Creates an admin only if SEED_ADMIN_EMAIL/PASSWORD are set.
       python -m scripts.seed_identity
+      # States, districts, talukas, pincodes: loads once per database, then only checks.
+      # The API still starts if this fails; rerun it by hand.
+      python -m scripts.seed_locations --if-needed || echo "start.sh: location seed failed" >&2
     fi
     exec uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-8000}" --proxy-headers
     ;;

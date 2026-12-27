@@ -17,17 +17,29 @@ Egg rates need **pincode + state + district** on the profile. Free-text pincodes
 
 ## Data load
 
-1. Migration `a9c4e1f82b30` creates the table and seeds **12 metros** for dev/tests.
-2. Production: download the public India pincode CSV (e.g. data.gov.in *All India Pincode Directory*), then:
+The whole of India ships with the code in `data/india_locations.csv.gz` (36 states/UTs,
+628 districts, talukas, 19,097 pincodes, 154,753 post offices). On any database:
 
 ```powershell
-cd dev-poultech-management\backend
-docker compose exec api python -m scripts.import_india_pincodes --csv /path/in/container/pincodes.csv
+cd backend
+alembic upgrade head
+python -m scripts.seed_locations
 ```
 
-Or on host with venv: `python -m scripts.import_india_pincodes --csv .\data\pincodes.csv`
+- Safe to repeat: rows are updated in place, nothing is deleted, location caches are cleared.
+- `scripts/start.sh` runs it with `--if-needed` when the API starts, so a new or replaced
+  Railway database fills itself. After changing the data file, run it without the flag.
+- `geo_offices` has its own state/district because about 1,200 pincodes cross a district
+  border; such a pincode is listed under each of its districts.
 
-Re-import yearly or when India Post updates; no daily cron.
+### Updating the data file
+
+`python -m scripts.build_location_seed --csv data/all-india-pincode.csv` rebuilds it from a raw
+India Post CSV that has a taluk column. Old names are mapped to current ones there.
+
+Known limits of the current source: it predates recent district splits (for example Telangana
+and Andhra Pradesh use the older, larger districts), 436 pincodes have no taluka, and three
+pincodes with no state (509133, 782128, 794003) are left out.
 
 ## Environment
 
