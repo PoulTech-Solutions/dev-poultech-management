@@ -54,6 +54,7 @@ from app.db.models.sessions import UserSession
 from app.db.models.staff_task import StaffTask
 from app.db.models.staff_task_type import StaffTaskType
 from app.db.models.users import User
+from app.db.models.wallet import Referral, ReferralCode, WalletAccount, WalletEntry
 
 __all__ = [
     'AuditLog',
@@ -100,11 +101,15 @@ __all__ = [
     'PlatformSubscription',
     'PlatformUserCheckoutDiscount',
     'PlatformWebhookEvent',
+    'Referral',
+    'ReferralCode',
     'Role',
     'StaffTask',
     'StaffTaskType',
     'User',
     'UserProfile',
     'UserSession',
+    'WalletAccount',
+    'WalletEntry',
     'role_permissions',
 ]

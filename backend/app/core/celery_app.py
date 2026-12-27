@@ -76,6 +76,12 @@ celery_app.conf.update(
             ),
             'options': {'queue': 'scheduled'},
         },
+        'billing-expire-subscriptions': {
+            'task': 'app.tasks.billing.expire_subscriptions',
+            # 00:15 IST, shortly after most periods end at midnight.
+            'schedule': crontab(minute=15, hour=0),
+            'options': {'queue': 'billing'},
+        },
         'marketplace-reconcile': {
             'task': 'app.tasks.marketplace.reconcile_marketplace',
             'schedule': crontab(minute='*/15'),

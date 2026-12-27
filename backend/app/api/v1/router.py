@@ -9,6 +9,7 @@ from app.modules.mitra.router import router as mitra_router
 from app.modules.platform_billing.router import router as billing_router
 from app.modules.platform_billing.webhook_router import router as billing_webhook_router
 from app.modules.users.router import router as users_router
+from app.modules.wallet.router import router as wallet_router
 
 api_router = APIRouter()
 
@@ -21,3 +22,4 @@ api_router.include_router(mitra_router)
 api_router.include_router(marketplace_router)
 api_router.include_router(billing_router)
 api_router.include_router(billing_webhook_router)
+api_router.include_router(wallet_router)

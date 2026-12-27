@@ -96,3 +96,31 @@ def execute_refund(_self: Task, request_id: str, actor_id: str) -> dict:
     result = _run_async(_run())
     log.info('billing_refund_task_done', request_id=request_id)
     return result
+
+
+@celery_app.task(
+    name='app.tasks.billing.expire_subscriptions',
+    autoretry_for=(Exception,),
+    retry_backoff=True,
+    retry_kwargs={'max_retries': 2},
+)
+def expire_subscriptions() -> dict:
+    settings = get_settings()
+
+    async def _run() -> int:
+        from app.db.session import SessionLocal
+        from app.modules.platform_billing.expiry import expire_subscriptions as run_expiry
+
+        total = 0
+        async with SessionLocal() as db:
+            # Batches of 500 so one run never holds thousands of row locks.
+            while True:
+                changed = await run_expiry(db, settings)
+                total += changed
+                if changed == 0:
+                    break
+        return total
+
+    count = _run_async(_run())
+    log.info('billing_expiry_done', count=count)
+    return {'status': 'ok', 'expired': count}

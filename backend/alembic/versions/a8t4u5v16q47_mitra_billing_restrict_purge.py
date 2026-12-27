@@ -10,13 +10,16 @@ from collections.abc import Sequence
 
 import sqlalchemy as sa
 from alembic import op
+from sqlalchemy.sql.elements import conv
 
 revision: str = 'a8t4u5v16q47'
 down_revision: str | Sequence[str] | None = 'z6r2t3u05p46'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-_SALES_UNIT_FK = op.f('fk_mitra_billing_sales_unit_id_mitra_farm_units')
+# conv(), not op.f(): op is only usable inside upgrade()/downgrade(), and a module-level
+# op.f() broke 'alembic heads/history' for the whole project.
+_SALES_UNIT_FK = conv('fk_mitra_billing_sales_unit_id_mitra_farm_units')
 _ROLLUP_TABLE = 'mitra_billing_prior_rollups'
 _ROLLUP_COLS = ('farm_id', 'source_unit_id', 'target_unit_id')
 

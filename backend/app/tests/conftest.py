@@ -37,6 +37,10 @@ from sqlalchemy.pool import NullPool
 TEST_PASSWORD = 'Str0ng!Pass1'
 TEST_PHONE = '9876543210'
 _TABLES = (
+    'wallet_entries',
+    'referrals',
+    'referral_codes',
+    'wallet_accounts',
     'geo_offices',
     'geo_pincodes',
     'market_poultry_daily',
@@ -55,6 +59,9 @@ _TABLES = (
     'mitra_gst_rate_slabs',
     'mitra_unit_billing_settings',
     'mitra_expenses',
+    'mitra_salary_payments',
+    'mitra_salaries',
+    'mitra_workers',
     'mitra_hatchery_batches',
     'mitra_daily_records',
     'mitra_farms',

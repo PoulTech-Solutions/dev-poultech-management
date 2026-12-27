@@ -94,6 +94,8 @@ class PlatformOrder(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     subtotal_paise: Mapped[int] = mapped_column(Integer, nullable=False)
     discount_paise: Mapped[int] = mapped_column(Integer, nullable=False, server_default='0')
+    # Paid from the user's wallet; already taken off total_paise (what the gateway charges).
+    wallet_paise: Mapped[int] = mapped_column(Integer, nullable=False, server_default='0')
     tax_paise: Mapped[int] = mapped_column(Integer, nullable=False, server_default='0')
     total_paise: Mapped[int] = mapped_column(Integer, nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False, server_default='INR')

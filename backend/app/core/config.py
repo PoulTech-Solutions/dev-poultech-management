@@ -135,6 +135,10 @@ class Settings(BaseSettings):
     billing_refund_execute_minutes: int = Field(default=120, ge=30, le=10_080)
     billing_allow_admin_self_approve: bool = False
     billing_checkout_ttl_minutes: int = Field(default=30, ge=5, le=120)
+    # Phase 1 keeps Farm Mitra open to all; turn on to take it away when a paid plan lapses.
+    billing_revoke_access_on_expiry: bool = False
+    # Only for a demo server running APP_ENV=prod without real Razorpay keys.
+    billing_allow_mock_payments: bool = False
 
     @model_validator(mode='after')
     def _finalise(self) -> 'Settings':
@@ -149,6 +153,20 @@ class Settings(BaseSettings):
                 raise ValueError('GOOGLE_CLIENT_ID is required in prod')
             if self.cors_origins == 'http://localhost:5173':
                 raise ValueError('CORS_ORIGINS still points at the dev default in prod')
+            # Mock payments accept any payment id, so in prod they would hand out paid plans
+            # for free. A demo server that really wants it must say so explicitly.
+            if self.razorpay_mode == 'mock' and not self.billing_allow_mock_payments:
+                raise ValueError(
+                    'RAZORPAY_MODE=mock is not allowed in prod; use test/live keys '
+                    '(or BILLING_ALLOW_MOCK_PAYMENTS=true for a demo server)'
+                )
+            if self.razorpay_mode in ('test', 'live') and not (
+                self.razorpay_key_id and self.razorpay_key_secret and self.razorpay_webhook_secret
+            ):
+                raise ValueError(
+                    'RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET are required '
+                    'when RAZORPAY_MODE is test or live'
+                )
         return self
 
     @property
