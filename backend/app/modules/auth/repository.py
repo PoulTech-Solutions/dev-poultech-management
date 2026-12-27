@@ -350,4 +350,7 @@ class AuthRepository:
             )
         )
         await self.db.flush()
-        return user
+        # Reload with role, permissions and profile: the caller mints a token from
+        # user.role.permissions, and a lazy load there is a MissingGreenlet crash.
+        stmt = _user_options(select(User).where(User.id == user.id)).execution_options(populate_existing=True)
+        return (await self.db.execute(stmt)).unique().scalar_one()
