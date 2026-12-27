@@ -11,6 +11,9 @@ case "$ROLE" in
     # Idempotent; one API replica applies new migrations before serving.
     if [ "${SKIP_MIGRATIONS:-0}" != "1" ]; then
       alembic upgrade head
+      # Roles and permissions (idempotent). Without them sign-up fails with
+      # "roles not seeded". Creates an admin only if SEED_ADMIN_EMAIL/PASSWORD are set.
+      python -m scripts.seed_identity
     fi
     exec uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-8000}" --proxy-headers
     ;;
