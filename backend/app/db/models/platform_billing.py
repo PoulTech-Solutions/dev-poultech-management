@@ -98,6 +98,7 @@ class PlatformOrder(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     wallet_paise: Mapped[int] = mapped_column(Integer, nullable=False, server_default='0')
     tax_paise: Mapped[int] = mapped_column(Integer, nullable=False, server_default='0')
     total_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    wallet_paise: Mapped[int] = mapped_column(Integer, nullable=False, server_default='0')
     currency: Mapped[str] = mapped_column(String(3), nullable=False, server_default='INR')
     renewal_mode: Mapped[str] = mapped_column(String(16), nullable=False, server_default='manual')
     coupon_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey('platform_coupons.id'))

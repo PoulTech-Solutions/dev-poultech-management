@@ -68,6 +68,12 @@ celery_app.conf.update(
         'app.tasks.marketplace.*': {'queue': 'scheduled'},
     },
     beat_schedule={
+        'billing-expire-subscriptions': {
+            'task': 'app.tasks.billing.expire_subscriptions',
+            # 00:15 IST, shortly after most periods end at midnight.
+            'schedule': crontab(minute=15, hour=0),
+            'options': {'queue': 'billing'},
+        },
         'market-sync-necc-egg-rates': {
             'task': 'app.tasks.market.sync_necc_egg_rates',
             'schedule': crontab(
@@ -75,12 +81,6 @@ celery_app.conf.update(
                 hour=settings.market_sync_cron_hour,
             ),
             'options': {'queue': 'scheduled'},
-        },
-        'billing-expire-subscriptions': {
-            'task': 'app.tasks.billing.expire_subscriptions',
-            # 00:15 IST, shortly after most periods end at midnight.
-            'schedule': crontab(minute=15, hour=0),
-            'options': {'queue': 'billing'},
         },
         'marketplace-reconcile': {
             'task': 'app.tasks.marketplace.reconcile_marketplace',

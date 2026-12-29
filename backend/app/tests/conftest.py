@@ -24,8 +24,8 @@ os.environ.setdefault('REDIS_FAKE', '1')
 os.environ['RATE_LIMIT_ENABLED'] = 'false'
 # OTP tests enqueue Celery eager in-process; console avoids SMTP/Brevo from host `.env`.
 os.environ['EMAIL_BACKEND'] = 'console'
-# Keep OTP-on for this suite unless a test overrides it (dev .env may set OTP_ENABLED=false).
-os.environ.setdefault('OTP_ENABLED', 'true')
+# Product default: OTP off (matches .env.example and Docker). OTP flow tests opt in via enable_otp.
+os.environ['OTP_ENABLED'] = 'false'
 
 import pytest
 import pytest_asyncio
@@ -34,8 +34,29 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.core.config import get_settings
+
 TEST_PASSWORD = 'Str0ng!Pass1'
 TEST_PHONE = '9876543210'
+
+
+def _reload_settings() -> None:
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def enable_otp(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turn OTP on for tests that exercise verify-email, verify-otp, or internal signup."""
+
+    monkeypatch.setenv('OTP_ENABLED', 'true')
+    _reload_settings()
+    yield  # type: ignore[misc]
+    monkeypatch.setenv('OTP_ENABLED', 'false')
+    _reload_settings()
+
+
+def otp_is_enabled() -> bool:
+    return get_settings().otp_enabled
 _TABLES = (
     'wallet_entries',
     'referrals',
@@ -86,6 +107,10 @@ _TABLES = (
     'platform_billing_settings',
     'platform_coupons',
     'platform_plans',
+    'wallet_entries',
+    'wallet_accounts',
+    'referrals',
+    'referral_codes',
     'marketplace_notifications',
     'marketplace_settlements',
     'marketplace_order_items',
@@ -183,6 +208,7 @@ async def db(test_engine) -> AsyncIterator[AsyncSession]:
                 """
                 INSERT INTO geo_pincodes (pincode, state, district, tehsil) VALUES
                 ('411001', 'Maharashtra', 'Pune', 'Pune'),
+                ('411045', 'Maharashtra', 'Pune', 'Haveli'),
                 ('600001', 'Tamil Nadu', 'Chennai', 'Chennai'),
                 ('110001', 'Delhi', 'New Delhi', 'Connaught Place')
                 """
@@ -289,13 +315,17 @@ async def register_and_verify(client: AsyncClient, *, email: str | None = None, 
     }
     body.setdefault('phone', new_phone())
     signup = await client.post('/api/v1/auth/signup', json=body)
-    assert signup.status_code == 202, signup.text
-    sid = signup.json()['otp_session_id']
-    otp = await read_otp('signup', sid)
-    verified = await client.post(
-        '/api/v1/auth/verify-email', json={'otp_session_id': sid, 'otp': otp, 'purpose': 'signup'}
-    )
-    assert verified.status_code == 200, verified.text
+    if signup.status_code == 201:
+        assert signup.json().get('otp_required') is False, signup.text
+    else:
+        assert signup.status_code == 202, signup.text
+        sid = signup.json()['otp_session_id']
+        otp = await read_otp('signup', sid)
+        verified = await client.post(
+            '/api/v1/auth/verify-email',
+            json={'otp_session_id': sid, 'otp': otp, 'purpose': 'signup'},
+        )
+        assert verified.status_code == 200, verified.text
     client._poultech_email = email  # type: ignore[attr-defined]
     return {'email': email, 'password': TEST_PASSWORD}
 
@@ -304,7 +334,12 @@ async def login(client: AsyncClient, email: str, password: str = TEST_PASSWORD, 
     extra = {'confirm_device_switch': True} if confirm else {}
     step1 = await client.post('/api/v1/auth/login', json={'email': email, 'password': password, **extra})
     assert step1.status_code == 200, step1.text
-    sid = step1.json()['otp_session_id']
+    body = step1.json()
+    if 'access_token' in body:
+        tokens = dict(body)
+        tokens['refresh_token'] = cookie_value(step1.headers)
+        return tokens
+    sid = body['otp_session_id']
     otp = await read_otp('login', sid)
     step2 = await client.post(
         '/api/v1/auth/verify-otp', json={'otp_session_id': sid, 'otp': otp, 'purpose': 'login'}

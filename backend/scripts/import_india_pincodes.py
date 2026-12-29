@@ -20,6 +20,7 @@ from urllib.request import urlopen
 
 from app.core.config import get_settings
 from app.db.session import SessionLocal
+from app.modules.geo.names import normalize_area_label
 from app.modules.geo.repository import GeoRepository
 
 _BATCH = 1500
@@ -66,12 +67,16 @@ def _iter_csv(text: str) -> Iterator[dict[str, str | None]]:
         pin = ''.join(ch for ch in str(raw.get(pin_col, '')).strip() if ch.isdigit())
         if len(pin) != 6 or pin[0] == '0':
             continue
-        state = _title(str(raw.get(state_col, '')).strip())[:100]
-        district = _title(str(raw.get(district_col, '')).strip())[:100]
-        if not state or not district or state.lower() in {'null', 'na', 'nil', 'none'}:
+        state_raw = normalize_area_label(_title(str(raw.get(state_col, '')).strip())[:100])
+        district_raw = normalize_area_label(_title(str(raw.get(district_col, '')).strip())[:100])
+        if not state_raw or not district_raw:
             continue
+        state = state_raw[:100]
+        district = district_raw[:100]
         taluk_raw = str(raw.get(tehsil_col, '')).strip() if tehsil_col else ''
-        taluk = _title(taluk_raw)[:100] if taluk_raw and taluk_raw.upper() not in {'NA', 'NIL', 'NULL'} else None
+        taluk_titled = _title(taluk_raw)[:100] if taluk_raw else ''
+        taluk_norm = normalize_area_label(taluk_titled)
+        taluk = taluk_norm[:100] if taluk_norm else None
         office = str(raw.get(office_col, '')).strip()[:150] if office_col else ''
         office_type = str(raw.get(type_col, '')).strip()[:20] if type_col else None
         yield {
@@ -100,10 +105,17 @@ async def _run(*, csv_path: Path | None, url: str | None) -> int:
         print('No rows to import', file=sys.stderr)
         return 1
 
+    from collections import Counter
+
+    pin_tehsil_votes: Counter[tuple[str, str]] = Counter()
+    pin_state_district_votes: Counter[tuple[str, str, str]] = Counter()
     unique_pins: dict[str, dict[str, str | None]] = {}
     offices: list[dict[str, str | None]] = []
     for row in rows:
         pin = str(row['pincode'])
+        pin_state_district_votes[(pin, str(row['state']), str(row['district']))] += 1
+        if row.get('tehsil'):
+            pin_tehsil_votes[(pin, str(row['tehsil']))] += 1
         if pin not in unique_pins:
             unique_pins[pin] = {
                 'pincode': pin,
@@ -112,15 +124,30 @@ async def _run(*, csv_path: Path | None, url: str | None) -> int:
                 'tehsil': row['tehsil'],
             }
         if row.get('office_name'):
+            taluk = normalize_area_label(row.get('tehsil'))
             offices.append(
                 {
                     'id': uuid.uuid4(),
                     'pincode': pin,
                     'name': row['office_name'],
                     'office_type': row.get('office_type'),
-                    'taluk': row.get('tehsil'),
+                    'taluk': taluk,
                 }
             )
+
+    for pin, meta in unique_pins.items():
+        loc_choices = [
+            (state, district, count)
+            for (p, state, district), count in pin_state_district_votes.items()
+            if p == pin
+        ]
+        if loc_choices:
+            state, district, _ = max(loc_choices, key=lambda pair: (pair[2], len(pair[1])))
+            meta['state'] = state
+            meta['district'] = district
+        tehsil_choices = [(name, count) for (p, name), count in pin_tehsil_votes.items() if p == pin]
+        if tehsil_choices:
+            meta['tehsil'] = max(tehsil_choices, key=lambda pair: (pair[1], len(pair[0])))[0]
 
     pin_list = list(unique_pins.values())
     seen_offices: set[tuple[str, str]] = set()

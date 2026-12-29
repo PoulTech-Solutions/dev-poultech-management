@@ -6,6 +6,7 @@ may read, change or delete another account through these endpoints.
 
 from __future__ import annotations
 
+import pytest
 from sqlalchemy import select
 
 from app.db.models.sessions import UserSession
@@ -190,6 +191,7 @@ async def test_super_admin_has_no_backdoor_on_user_routes(client, seeded, db):
     assert changed.status_code == 200, changed.text
 
 
+@pytest.mark.usefixtures('enable_otp')
 async def test_email_change_is_two_step_and_revokes_login(client, seeded):
     account = await register_and_verify(client)
     tokens = await login(client, account['email'])
@@ -293,6 +295,7 @@ async def test_delete_needs_password_and_revokes_every_session(client, seeded, d
     assert (await client.get('/api/v1/me', headers=bearer(tokens))).status_code == 401
 
 
+@pytest.mark.usefixtures('enable_otp')
 async def test_deleted_account_can_be_restored_by_its_owner(client, seeded):
     from app.tests.conftest import login as do_login  # noqa: F401  (documented import order)
 

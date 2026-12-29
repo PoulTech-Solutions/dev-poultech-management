@@ -83,12 +83,38 @@ async def test_geo_catalogs_list_states_and_districts(client: AsyncClient) -> No
     assert any(item['name'] == 'Shivajinagar BO' for item in village.json()['items'])
 
 
-async def test_pincodes_filter_by_tehsil(client: AsyncClient, db) -> None:
-    from app.db.models.geo import GeoPincode
+async def test_tehsils_use_pin_canonical_not_office_typos(client: AsyncClient, db) -> None:
+    from app.db.models.geo import GeoOffice, GeoPincode
 
-    db.add(GeoPincode(pincode='411045', state='Maharashtra', district='Pune', tehsil='Haveli'))
+    db.add(
+        GeoPincode(
+            pincode='422099',
+            state='Maharashtra',
+            district='Nashik',
+            tehsil='Chandwad',
+        )
+    )
+    await db.flush()
+    db.add(
+        GeoOffice(
+            pincode='422099',
+            name='Typo BO',
+            taluk='Chnadwad',
+        )
+    )
     await db.commit()
 
+    resp = await client.get(
+        '/api/v1/geo/tehsils',
+        params={'state': 'Maharashtra', 'district': 'Nashik'},
+    )
+    assert resp.status_code == 200, resp.text
+    names = [item['name'] for item in resp.json()['items']]
+    assert 'Chandwad' in names
+    assert 'Chnadwad' not in names
+
+
+async def test_pincodes_filter_by_tehsil(client: AsyncClient) -> None:
     haveli = await client.get(
         '/api/v1/geo/pincodes',
         params={'state': 'Maharashtra', 'district': 'Pune', 'tehsil': 'Haveli'},

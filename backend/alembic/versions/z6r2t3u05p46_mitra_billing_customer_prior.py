@@ -1,7 +1,7 @@
 """mitra billing customer code, customer_id on sales, prior rollups
 
 Revision ID: z6r2t3u05p46
-Revises: w1n6o8q50k91
+Revises: z6r1t3u05p46
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = 'z6r2t3u05p46'
-down_revision: str | Sequence[str] | None = 'w1n6o8q50k91'
+down_revision: str | Sequence[str] | None = 'z6r1t3u05p46'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

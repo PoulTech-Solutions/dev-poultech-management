@@ -19,7 +19,7 @@ from app.tests.conftest import (
     tokens_email,
 )
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures('enable_otp')]
 
 
 async def _promote(db: AsyncSession, email: str, role_name: str) -> None:

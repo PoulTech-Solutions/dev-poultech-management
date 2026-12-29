@@ -13,7 +13,7 @@ async def _run() -> int:
 
     redis = get_redis()
     removed = 0
-    async for key in redis.scan_iter(match='geo:v2:catalog*', count=200):
+    async for key in redis.scan_iter(match='geo:*', count=200):
         await redis.delete(key)
         removed += 1
     print(f'Cleared {removed} geo catalog cache key(s)')
