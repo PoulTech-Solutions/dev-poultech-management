@@ -38,6 +38,8 @@ LIMITS: dict[str, tuple[int, int]] = {
     'billing:read': (120, 60),
     'billing:write': (30, 60),
     'billing:admin': (60, 60),
+    'wallet:read': (120, 60),
+    'wallet:apply': (10, 3600),
     'marketplace:read': (120, 60),
     'marketplace:write': (60, 60),
     'marketplace:admin': (60, 60),

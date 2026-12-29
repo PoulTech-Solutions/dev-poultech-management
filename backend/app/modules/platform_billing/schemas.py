@@ -76,9 +76,17 @@ class PlanUpdateRequest(BaseModel):
 
 class CheckoutRequest(BaseModel):
     plan_id: uuid.UUID
-    coupon_code: str | None = None
-    renewal_mode: str = 'manual'
+    coupon_code: str | None = Field(default=None, max_length=64)
+    renewal_mode: str = Field(default='manual', pattern='^(manual|auto)$')
     idempotency_key: str = Field(min_length=8, max_length=64)
+    # Pay part of the plan from the Refer & Earn wallet (capped by the programme rules).
+    use_wallet: bool = False
+
+    @field_validator('coupon_code')
+    @classmethod
+    def _coupon(cls, v: str | None) -> str | None:
+        v = (v or '').strip()
+        return v or None
 
 
 class CheckoutResponse(BaseModel):

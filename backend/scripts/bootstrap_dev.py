@@ -14,7 +14,8 @@ Options:
     --necc              Sync NECC egg rate sheets (needs MARKET_SYNC_ENABLED=true)
     --necc-current      Current month only (faster)
     --marketplace       Seed demo marketplace catalogue (idempotent)
-    --all               --geo-cleanup --geo --necc --marketplace (identity always unless skipped)
+    --referral-program  Default Refer & Earn rules (platform_billing_settings; idempotent)
+    --all               identity + geo-seed path + referral defaults + NECC + marketplace demo
 """
 
 from __future__ import annotations
@@ -48,6 +49,11 @@ def _parse() -> argparse.Namespace:
     parser.add_argument('--necc', action='store_true')
     parser.add_argument('--necc-current', action='store_true')
     parser.add_argument('--marketplace', action='store_true')
+    parser.add_argument(
+        '--referral-program',
+        action='store_true',
+        help='Seed default referral_program settings when missing',
+    )
     parser.add_argument('--all', action='store_true')
     return parser.parse_args()
 
@@ -60,6 +66,7 @@ def main() -> int:
         args.geo_normalize = True
         args.necc = True
         args.marketplace = True
+        args.referral_program = True
 
     if not args.skip_identity:
         print('==> seed_identity (roles, permissions)')
@@ -106,6 +113,10 @@ def main() -> int:
         print('==> seed_marketplace')
         _run_module('scripts.seed_marketplace')
 
+    if args.referral_program:
+        print('==> seed_referral_program (default Refer & Earn rules)')
+        _run_module('scripts.seed_referral_program')
+
     if not any(
         [
             not args.skip_identity,
@@ -115,6 +126,7 @@ def main() -> int:
             args.geo_normalize,
             args.necc or args.necc_current,
             args.marketplace,
+            args.referral_program,
         ]
     ):
         print('Nothing to do. Try --all or individual flags.', file=sys.stderr)

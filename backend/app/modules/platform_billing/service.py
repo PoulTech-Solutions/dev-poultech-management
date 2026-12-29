@@ -16,6 +16,7 @@ from app.db.models.platform_billing import (
     PlatformCheckoutLead,
     PlatformCoupon,
     PlatformOrder,
+    PlatformPayment,
     PlatformPlan,
     PlatformRefundRequest,
     PlatformUserCheckoutDiscount,
@@ -29,7 +30,9 @@ from app.modules.platform_billing.constants import (
     OrderStatus,
     PaymentStatus,
     RefundRequestStatus,
+    SubscriptionStatus,
 )
+from app.modules.platform_billing.expiry import expire_subscriptions
 from app.modules.platform_billing.human_messages import order_status_label, payment_status_label
 from app.modules.platform_billing.limits import (
     count_owner_farms,
@@ -61,6 +64,9 @@ from app.modules.platform_billing.schemas import (
     SubscriptionResponse,
     UserCheckoutDiscountRequest,
 )
+from app.modules.wallet.constants import REFERRAL_SETTINGS_KEY
+from app.modules.wallet.schemas import ReferralSettings
+from app.modules.wallet.service import WalletService
 
 log = structlog.get_logger()
 
@@ -76,6 +82,7 @@ class PlatformBillingService:
         self._settings = settings
         self._provider = provider or get_payment_provider(settings)
         self._db = repo._db
+        self._wallet = WalletService(self._db)
 
     async def _audit(
         self,
@@ -157,16 +164,21 @@ class PlatformBillingService:
             gst_bps=self._settings.billing_gst_rate_bps,
             plan_discount_pct=plan_discount_percent(plan.features),
         )
-        gw = self._provider.create_order(amount_paise=total, receipt=str(uuid.uuid4()))
+        # The wallet is a way to pay, not a discount: GST stays on the full plan price.
+        wallet_paise = await self._wallet.plan_wallet_use(user.user_id, total) if payload.use_wallet else 0
+        order_id = uuid.uuid4()
+        gw = self._provider.create_order(amount_paise=total - wallet_paise, receipt=str(order_id))
         expires = datetime.now(UTC) + timedelta(minutes=self._settings.billing_checkout_ttl_minutes)
         order = PlatformOrder(
+            id=order_id,
             user_id=user.user_id,
             plan_id=plan.id,
             status=OrderStatus.PENDING,
             subtotal_paise=subtotal,
             discount_paise=discount,
             tax_paise=tax,
-            total_paise=total,
+            total_paise=total - wallet_paise,
+            wallet_paise=wallet_paise,
             coupon_id=coupon.id if coupon else None,
             idempotency_key=payload.idempotency_key,
             gateway_order_id=gw.gateway_order_id,
@@ -175,6 +187,15 @@ class PlatformBillingService:
         )
         self._db.add(order)
         await self._db.flush()
+        if wallet_paise:
+            held = await self._wallet.hold_for_order(order, wallet_paise)
+            if held != wallet_paise:
+                # Balance moved between preview and lock (another checkout): do not guess.
+                await self._db.rollback()
+                raise ConflictError(
+                    'Your wallet balance changed. Please start the checkout again.',
+                    code='billing_wallet_changed',
+                )
         self._db.add(
             PlatformCheckoutLead(
                 user_id=user.user_id,
@@ -202,12 +223,14 @@ class PlatformBillingService:
                 'subtotal_paise': order.subtotal_paise,
                 'discount_paise': order.discount_paise,
                 'tax_paise': order.tax_paise,
+                'gross_total_paise': order.total_paise + order.wallet_paise,
+                'wallet_paise': order.wallet_paise,
                 'total_paise': order.total_paise,
             },
         )
 
     async def verify_checkout(self, user: CurrentUserData, payload: CheckoutVerifyRequest) -> dict:
-        order = await self._repo.get_order(payload.order_id)
+        order = await self._repo.get_order_for_update(payload.order_id)
         if order is None or order.user_id != user.user_id:
             raise NotFoundError('Order not found', code='billing_order_not_found')
         if order.status == OrderStatus.PAID:
@@ -225,38 +248,59 @@ class PlatformBillingService:
         ):
             raise AppError('Payment verification failed', code='billing_payment_invalid')
 
-        payment = await self._repo.mark_order_paid(
-            order,
-            gateway_payment_id=payload.razorpay_payment_id,
-            user_message=SUCCESS_USER_MESSAGE,
-        )
-        plan = await self._repo.get_plan(order.plan_id)
-        assert plan is not None
-        await self._repo.upsert_active_subscription(
-            user_id=user.user_id,
-            plan=plan,
-            renewal_mode=order.renewal_mode,
-        )
-        await self._apply_entitlements(user.user_id, plan)
-        user_disc = await self._repo.active_user_discount(user.user_id)
-        if user_disc:
-            user_disc.consumed_at = datetime.now(UTC)
-            user_disc.consumed_order_id = order.id
-        if order.coupon_id:
-            coupon = await self._db.get(PlatformCoupon, order.coupon_id)
-            if coupon:
-                coupon.redemption_count += 1
-        await self._audit(
-            user.user_id,
-            'billing.payment.captured',
-            target_type='platform_payment',
-            target_id=str(payment.id),
-            details={'order_id': str(order.id), 'amount_paise': payment.amount_paise},
+        if order.status != OrderStatus.PENDING:
+            raise AppError('This checkout can no longer be paid', code='billing_checkout_expired')
+        payment = await self._capture_order(
+            order, gateway_payment_id=payload.razorpay_payment_id, actor_id=user.user_id
         )
         await self._db.commit()
         await self._refresh_profile_cache(user)
         log.info('billing_checkout_verified', user_id=str(user.user_id), payment_id=str(payment.id))
         return {'status': 'paid', 'payment_id': str(payment.id), 'order_id': str(order.id)}
+
+    async def _capture_order(
+        self, order: PlatformOrder, *, gateway_payment_id: str, actor_id: uuid.UUID | None
+    ) -> PlatformPayment:
+        """Everything a paid plan order does. The order row must be locked by the caller.
+
+        Shared by the app's verify call and the Razorpay webhook so both paths grant the
+        same subscription, consume the same discounts and settle the same wallet hold.
+        """
+        payment = await self._repo.mark_order_paid(
+            order,
+            gateway_payment_id=gateway_payment_id,
+            user_message=SUCCESS_USER_MESSAGE,
+        )
+        plan = await self._repo.get_plan(order.plan_id)
+        if plan is None:
+            raise AppError('Plan for this order no longer exists', code='billing_plan_invalid')
+        await self._repo.upsert_active_subscription(
+            user_id=order.user_id,
+            plan=plan,
+            renewal_mode=order.renewal_mode,
+        )
+        await self._apply_entitlements(order.user_id, plan)
+        user_disc = await self._repo.active_user_discount(order.user_id)
+        if user_disc:
+            user_disc.consumed_at = datetime.now(UTC)
+            user_disc.consumed_order_id = order.id
+        if order.coupon_id:
+            coupon = await self._db.get(PlatformCoupon, order.coupon_id, with_for_update=True)
+            if coupon:
+                coupon.redemption_count += 1
+        await self._wallet.on_order_paid(order)
+        await self._audit(
+            actor_id,
+            'billing.payment.captured',
+            target_type='platform_payment',
+            target_id=str(payment.id),
+            details={
+                'order_id': str(order.id),
+                'amount_paise': payment.amount_paise,
+                'wallet_paise': order.wallet_paise,
+            },
+        )
+        return payment
 
     async def _apply_entitlements(self, user_id: uuid.UUID, plan: PlatformPlan) -> None:
         mitra = bool(plan.features.get('mitra_purchased', True))
@@ -287,6 +331,14 @@ class PlatformBillingService:
         sub = await self._repo.get_subscription_for_user(user.user_id)
         if sub is None:
             return None
+        if (
+            sub.status in (SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIALING)
+            and sub.current_period_end is not None
+            and sub.current_period_end < datetime.now(UTC)
+        ):
+            # Same rule as the daily job, so the app never shows a lapsed plan as active.
+            await expire_subscriptions(self._db, self._settings, user_id=user.user_id)
+            await self._db.refresh(sub)
         out = SubscriptionResponse.model_validate(sub)
         out.farm_limit = await owner_farm_limit(self._db, user.user_id)
         out.farms_used = await count_owner_farms(self._db, user.user_id)
@@ -576,9 +628,12 @@ class PlatformBillingService:
         return RefundRequestItem.model_validate(row)
 
     async def execute_refund(self, actor: CurrentUserData, request_id: uuid.UUID) -> dict:
-        row = await self._db.get(PlatformRefundRequest, request_id)
+        # Locked: the Celery retry and a second click must not refund the same request twice.
+        row = await self._db.get(PlatformRefundRequest, request_id, with_for_update=True)
         if row is None:
             raise NotFoundError('Refund request not found', code='billing_refund_not_found')
+        if row.status == RefundRequestStatus.EXECUTED:
+            return {'status': 'already_refunded', 'request_id': str(row.id)}
         if row.status != RefundRequestStatus.APPROVED:
             raise AppError('Refund is not approved', code='billing_refund_invalid')
         now = datetime.now(UTC)
@@ -603,6 +658,11 @@ class PlatformBillingService:
             amount_paise=row.amount_paise,
         )
         payment.user_message = 'Amount was refunded'
+        order = await self._repo.get_order(payment.order_id)
+        if order is not None:
+            await self._wallet.on_payment_refunded(
+                order, refunded_paise=row.amount_paise, paid_paise=payment.amount_paise
+            )
         await self._audit(
             actor.user_id,
             'billing.refund.executed',
@@ -624,6 +684,18 @@ class PlatformBillingService:
         return found.value if found else None
 
     async def upsert_setting(self, actor: CurrentUserData, key: str, value: dict) -> dict:
+        if key == REFERRAL_SETTINGS_KEY:
+            # Same rules as PUT /wallet/admin/settings; never store an unchecked programme.
+            from pydantic import ValidationError
+
+            try:
+                value = ReferralSettings.model_validate(value).model_dump()
+            except ValidationError as exc:
+                raise AppError(
+                    'Refer & Earn settings are not valid',
+                    code='billing_setting_invalid',
+                    details=exc.errors(include_url=False, include_context=False, include_input=False),
+                ) from None
         row = await self._db.execute(select(PlatformBillingSetting).where(PlatformBillingSetting.key == key))
         found = row.scalar_one_or_none()
         if found is None:
@@ -663,24 +735,26 @@ class PlatformBillingService:
             amount = int(entity.get('amount', 0))
             if gateway_order_id and gateway_payment_id:
                 row = await self._db.execute(
-                    select(PlatformOrder).where(PlatformOrder.gateway_order_id == gateway_order_id)
+                    select(PlatformOrder)
+                    .where(PlatformOrder.gateway_order_id == gateway_order_id)
+                    .with_for_update()
                 )
                 order = row.scalar_one_or_none()
                 if order is not None:
-                    if order.status != OrderStatus.PAID and amount == order.total_paise:
-                        await self._repo.mark_order_paid(
-                            order,
-                            gateway_payment_id=gateway_payment_id,
-                            user_message=SUCCESS_USER_MESSAGE,
+                    # Razorpay can capture after our checkout window closed: the money is
+                    # taken, so an expired (never failed) order is still honoured.
+                    payable = order.status in (OrderStatus.PENDING, OrderStatus.EXPIRED)
+                    if payable and amount == order.total_paise:
+                        order.status = OrderStatus.PENDING
+                        await self._capture_order(order, gateway_payment_id=gateway_payment_id, actor_id=None)
+                    elif order.status != OrderStatus.PAID:
+                        log.warning(
+                            'billing_webhook_order_mismatch',
+                            order_id=str(order.id),
+                            status=order.status,
+                            amount=amount,
+                            expected=order.total_paise,
                         )
-                        plan = await self._repo.get_plan(order.plan_id)
-                        if plan:
-                            await self._repo.upsert_active_subscription(
-                                user_id=order.user_id,
-                                plan=plan,
-                                renewal_mode=order.renewal_mode,
-                            )
-                            await self._apply_entitlements(order.user_id, plan)
                 else:
                     # Same Razorpay webhook endpoint also confirms marketplace checkouts.
                     from app.modules.marketplace.service import MarketplaceService
@@ -694,6 +768,11 @@ class PlatformBillingService:
             stored.status = 'processed'
             stored.processed_at = datetime.now(UTC)
         except Exception as exc:
+            # Drop half-applied capture work, then record the failure on a clean session.
+            await self._db.rollback()
+            stored = await self._repo.get_webhook_by_event_id(event_id) or await self._repo.store_webhook(
+                event_id=event_id, payload=payload
+            )
             stored.status = 'failed'
             stored.error_message = str(exc)
             log.warning('billing_webhook_failed', event_id=event_id, error=str(exc))

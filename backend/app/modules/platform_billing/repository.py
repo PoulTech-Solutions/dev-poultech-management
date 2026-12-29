@@ -89,6 +89,15 @@ class PlatformBillingRepository:
     async def get_order(self, order_id: uuid.UUID) -> PlatformOrder | None:
         return await self._db.get(PlatformOrder, order_id)
 
+    async def get_order_for_update(self, order_id: uuid.UUID) -> PlatformOrder | None:
+        row = await self._db.execute(
+            select(PlatformOrder)
+            .where(PlatformOrder.id == order_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        return row.scalar_one_or_none()
+
     async def get_payment(self, payment_id: uuid.UUID) -> PlatformPayment | None:
         return await self._db.get(PlatformPayment, payment_id)
 
@@ -180,11 +189,11 @@ class PlatformBillingRepository:
         )
         return row.scalar_one_or_none()
 
-    async def subscription_period_end(self, interval: str) -> datetime:
-        now = datetime.now(UTC)
+    async def subscription_period_end(self, interval: str, *, start: datetime | None = None) -> datetime:
+        base = start or datetime.now(UTC)
         if interval == 'year':
-            return now + timedelta(days=365)
-        return now + timedelta(days=30)
+            return base + timedelta(days=365)
+        return base + timedelta(days=30)
 
     async def mark_order_paid(
         self,
@@ -214,8 +223,19 @@ class PlatformBillingRepository:
         renewal_mode: str,
     ) -> PlatformSubscription:
         sub = await self.get_subscription_for_user(user_id)
-        start = datetime.now(UTC)
-        end = await self.subscription_period_end(plan.interval)
+        now = datetime.now(UTC)
+        start = now
+        extend_from = now
+        if (
+            sub is not None
+            and sub.status in (SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIALING)
+            and sub.current_period_end is not None
+            and sub.current_period_end > now
+        ):
+            # Paying early adds to the days left instead of throwing them away.
+            start = sub.current_period_start or now
+            extend_from = sub.current_period_end
+        end = await self.subscription_period_end(plan.interval, start=extend_from)
         if sub is None:
             sub = PlatformSubscription(
                 user_id=user_id,

@@ -56,6 +56,7 @@ logs/
 tmp/
 temp/
 .cache/
+backend/_pytest_*.txt
 
 # --- Celery Beat local schedule (never commit) ---
 celerybeat-schedule

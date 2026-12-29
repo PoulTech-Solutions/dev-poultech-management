@@ -181,7 +181,14 @@ class GeoRepository:
             .join(GeoPincode, GeoOffice.pincode == GeoPincode.pincode)
             .where(
                 _office_in(st, dist),
-                or_(GeoPincode.tehsil.is_(None), func.trim(GeoPincode.tehsil) == ''),
+                or_(
+                    GeoPincode.tehsil.is_(None),
+                    func.trim(GeoPincode.tehsil) == '',
+                    and_(
+                        GeoOffice.district.is_not(None),
+                        self._district_equals(GeoOffice.district, dist),
+                    ),
+                ),
                 GeoOffice.taluk.is_not(None),
                 GeoOffice.taluk != '',
                 func.lower(func.trim(GeoOffice.taluk)).notin_(junk),

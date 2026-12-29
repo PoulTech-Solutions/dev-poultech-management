@@ -37,10 +37,11 @@ def main() -> int:
         print('OK: backend/keys JWT pair')
 
     if ok:
-        print('\nNext: docker compose up -d postgres redis')
-        print('      docker compose --profile app up -d --build')
-        print('      docker compose exec api python -m scripts.seed_identity')
-        print('      docker compose exec api python -m scripts.bootstrap_dev --all  # optional geo + NECC')
+        print('\nNext (Windows one-shot): .\\setup-dev-docker.ps1 -BringUp')
+        print('Or manually:')
+        print('  docker compose up -d postgres redis')
+        print('  docker compose --profile app up -d --build   # migrate + api + worker + beat')
+        print('  docker compose exec api python -m scripts.bootstrap_dev --all')
     return 0 if ok else 1
 
 

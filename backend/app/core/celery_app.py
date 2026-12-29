@@ -68,6 +68,11 @@ celery_app.conf.update(
         'app.tasks.marketplace.*': {'queue': 'scheduled'},
     },
     beat_schedule={
+        'billing-expire-subscriptions': {
+            'task': 'app.tasks.billing.expire_subscriptions',
+            'schedule': crontab(minute=15, hour=0),
+            'options': {'queue': 'billing'},
+        },
         'market-sync-necc-egg-rates': {
             'task': 'app.tasks.market.sync_necc_egg_rates',
             'schedule': crontab(
