@@ -26,6 +26,22 @@ from app.tests.conftest import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _auth_flow_otp_mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """OTP flow tests need challenges; public config test asserts the global default (off)."""
+
+    from app.tests.conftest import _reload_settings
+
+    if request.node.name == 'test_auth_public_config_exposes_otp_flag':
+        monkeypatch.setenv('OTP_ENABLED', 'false')
+    else:
+        monkeypatch.setenv('OTP_ENABLED', 'true')
+    _reload_settings()
+    yield  # type: ignore[misc]
+    monkeypatch.setenv('OTP_ENABLED', 'false')
+    _reload_settings()
+
+
 async def test_signup_does_not_create_user_until_otp_verify(client, seeded, db):
     email = new_email()
     resp = await client.post(
@@ -513,4 +529,4 @@ async def test_auth_public_config_exposes_otp_flag(client, seeded):
     resp = await client.get('/api/v1/auth/config')
     assert resp.status_code == 200
     body = resp.json()
-    assert body['otp_enabled'] is True
+    assert body['otp_enabled'] is False

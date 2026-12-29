@@ -15,7 +15,8 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 ROOT = Path(__file__).resolve().parents[1]
-KEYS = ROOT / "keys"
+# Compose mounts backend/keys (not repo-root keys/).
+KEYS = ROOT / "backend" / "keys"
 
 PRIVATE = KEYS / "jwt_private.pem"
 PUBLIC = KEYS / "jwt_public.pem"

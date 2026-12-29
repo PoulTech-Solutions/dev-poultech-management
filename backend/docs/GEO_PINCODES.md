@@ -4,30 +4,39 @@
 
 Egg rates need **pincode + state + district** on the profile. Free-text pincodes are easy to fake; the app should **pick from a validated list** backed by India Post data.
 
-## Architecture (fast, no full list in the app)
+## Architecture (dynamic, no hardcoded city lists in the app)
 
 | Piece | Role |
 |-------|------|
-| `geo_pincodes` table | One row per pincode → canonical `state`, `district`, optional `tehsil` |
+| `geo_pincodes` | **One row per pincode** → canonical `state`, `district`, optional `tehsil` (India Post CSV import) |
+| `geo_offices` | Post offices per pin (search by village/office name); **not** used to build tehsil dropdown noise |
+| `GET /geo/states` | Distinct states from DB (junk labels removed, spelling merged by pin count) |
+| `GET /geo/districts?state=` | Districts for that state (case-insensitive match on state name from picker) |
+| `GET /geo/tehsils?state=&district=` | Tehsils from pin rows + office taluk only when pin tehsil is empty |
+| `GET /geo/pincodes?state=&district=&tehsil=` | Pins for cascade (tehsil filter is case-insensitive) |
 | `GET /geo/pincodes/search?q=411` | Prefix search, max 15 rows (JWT + rate limit) — typeahead only |
 | `GET /geo/pincodes/{pincode}` | Single lookup (Redis cache, 24h default) |
-| `PATCH /me/profile` | If `pincode` set and `GEO_PINCODE_STRICT=true`, pincode **must** exist; state/district **auto-filled** from master |
+| `PATCH /me/profile` | If `pincode` set and `GEO_PINCODE_STRICT=true`, pincode **must** exist; location **auto-filled** from master |
 
 **Do not** ship the full ~165k pincode list to the mobile/web bundle. The client calls search after **3+ digits** (debounced).
 
-## Data load
+Catalog list responses are cached in Redis (`geo:v2:catalog:*`); import/normalize scripts clear that cache.
 
-1. Migration `a9c4e1f82b30` creates the table and seeds **12 metros** for dev/tests.
-2. Production: download the public India pincode CSV (e.g. data.gov.in *All India Pincode Directory*), then:
+## Data load (per environment — not baked into app code)
+
+1. Migration creates tables; a **small dev seed** (metros) exists only for empty DB / tests.
+2. **Every deploy / UAT / prod** should load the public India pincode CSV:
 
 ```powershell
 cd dev-poultech-management\backend
-docker compose exec api python -m scripts.import_india_pincodes --csv /path/in/container/pincodes.csv
+docker compose exec api python -m scripts.cleanup_invalid_geo_states
+docker compose exec api python -m scripts.import_india_pincodes
+docker compose exec api python -m scripts.normalize_geo_catalog
 ```
 
-Or on host with venv: `python -m scripts.import_india_pincodes --csv .\data\pincodes.csv`
+Or one step: `docker compose exec api python -m scripts.bootstrap_dev --geo-cleanup --geo --geo-normalize`
 
-Re-import yearly or when India Post updates; no daily cron.
+Import is **idempotent** (upsert by pincode). State/district/tehsil per pin use the **most frequent** CSV row for that pin. Re-import yearly or when India Post updates; no daily cron.
 
 ## Environment
 

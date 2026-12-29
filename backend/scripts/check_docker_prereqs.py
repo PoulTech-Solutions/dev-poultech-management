@@ -40,6 +40,7 @@ def main() -> int:
         print('\nNext: docker compose up -d postgres redis')
         print('      docker compose --profile app up -d --build')
         print('      docker compose exec api python -m scripts.seed_identity')
+        print('      docker compose exec api python -m scripts.bootstrap_dev --all  # optional geo + NECC')
     return 0 if ok else 1
 
 

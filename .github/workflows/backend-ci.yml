@@ -57,6 +57,7 @@ jobs:
       JWT_KEY_ID: ci-test-key
       OTP_HMAC_SECRET: ci-test-only-otp-hmac-secret-32b!!
       GOOGLE_CLIENT_ID: ci-test-google-client-id
+      OTP_ENABLED: 'false'
 
     steps:
       - name: Checkout
